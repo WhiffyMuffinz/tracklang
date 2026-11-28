@@ -1,0 +1,33 @@
+[package]
+name = "tracklang"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "tracklang"
+path = "src/main.rs"
+
+[dependencies]
+tracklang-core = { path = "../core" }
+
+whisper-rs = "0.16"
+
+ffmpeg-the-third = "6"
+ffmpeg-sys-the-third = "6"
+
+clap = { version = "4", features = ["derive", "env"] }
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rayon = "1"
+crossbeam-channel = "0.5"
+
+[features]
+default = []
+# ggml Vulkan backend for whisper.cpp. Requires a Vulkan SDK + driver; needs glslc/glslangValidator.
+vulkan = ["whisper-rs/vulkan"]
+# Stretch: compile FFmpeg from source and statically link it; no system libav* or external ffmpeg needed.
+# Requires a C toolchain, network to fetch FFmpeg source (or FFMPEG_DIR / FFMPEG_GIT_URL), and license flags.
+ffmpeg-static = ["ffmpeg-sys-the-third/build", "ffmpeg-sys-the-third/static"]
