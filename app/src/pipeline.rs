@@ -58,8 +58,10 @@ pub fn run(
             .map(|meta| {
                 let mut meta = meta.clone();
                 match media::decode_track(input, &meta) {
-                    Ok(samples) => {
+                    Ok((samples, channels, sample_rate)) => {
                         meta.duration_seconds = Some(duration_seconds(samples.len(), SAMPLE_RATE));
+                        meta.channels = channels;
+                        meta.sample_rate = sample_rate;
                         DecodedTrack {
                             meta,
                             samples: Arc::new(samples),

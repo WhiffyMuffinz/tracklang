@@ -90,8 +90,10 @@ fn is_again(e: &ffmpeg::Error) -> bool {
 
 /// Decode one full audio track to 16 kHz mono f32. Opens its own `Input`.
 ///
-/// `meta.stream_index` selects the stream. Output length / SAMPLE_RATE = exact duration.
-pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<Vec<f32>> {
+/// `meta.stream_index` selects the stream. Returns the decoded samples plus the
+/// source channel count and sample rate (the container's, before resampling to
+/// 16 kHz mono) so the caller can fill in `TrackMeta`. Output length / SAMPLE_RATE = exact duration.
+pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<(Vec<f32>, u16, u32)> {
     let mut ictx =
         ffmpeg::format::input(input).with_context(|| format!("open input {}", input.display()))?;
 
@@ -122,6 +124,8 @@ pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<Vec<f32>> {
             l
         }
     };
+    // Report the source (container) channel count and sample rate, not the resampled ones.
+    let in_channels = in_layout.channels() as u16;
     let in_rate = decoder.rate();
 
     let out_format = ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Packed);
@@ -197,7 +201,7 @@ pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<Vec<f32>> {
         }
     }
 
-    Ok(samples)
+    Ok((samples, in_channels, in_rate))
 }
 
 /// Append a resampled output frame's mono f32 samples.
