@@ -5,14 +5,13 @@ use std::sync::Arc;
 use anyhow::Result;
 use whisper_rs::{WhisperContext, WhisperContextParameters, WhisperError, WhisperState};
 
-pub const WHISPER_SAMPLE_RATE: u32 = 16_000;
-
-/// Build `WhisperContextParameters`. Vulkan `vulkan` feature turns `_gpu` on.
+/// Build `WhisperContextParameters`. The `'static` lifetime is fine because the
+/// default DTW parameters borrow nothing. Vulkan `vulkan` feature turns `_gpu` on.
 pub fn context_params(
     use_gpu: bool,
     gpu_device: i32,
     flash_attn: bool,
-) -> WhisperContextParameters {
+) -> WhisperContextParameters<'static> {
     let mut p = WhisperContextParameters::new();
     p.use_gpu(use_gpu);
     p.gpu_device(gpu_device);

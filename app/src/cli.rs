@@ -45,10 +45,6 @@ pub struct Cli {
     #[arg(long = "min-confidence", default_value_t = 0.0)]
     pub min_confidence: f32,
 
-    /// Decode full tracks once to count samples exactly before chunk planning.
-    #[arg(long = "exact-duration")]
-    pub exact_duration: bool,
-
     /// Force CPU. Default uses Vulkan GPU when built with `--features vulkan`.
     #[arg(long = "no-gpu")]
     pub no_gpu: bool,

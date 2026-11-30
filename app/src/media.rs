@@ -2,15 +2,12 @@
 //!
 //! Every worker opens its OWN `Input`, demuxer, decoder and resampler. Nothing
 //! mutable is shared across threads. Output is 16 kHz mono `f32` PCM in [-1,1].
-//!
-//! NOTE: a couple of `ffmpeg-the-third` 6.0 method/field names are confirmed
-//! against docs.rs snippets but not compile-checked offline; run `cargo check`.
-//! Semantics below are what matter.
 
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use ffmpeg_the_third as ffmpeg;
+use ffmpeg_the_third::codec::threading;
 use tracklang_core::sample::{SAMPLE_RATE, f32le_bytes_to_f32};
 use tracklang_core::track::{TrackMeta, resolve_duration_seconds};
 
@@ -58,8 +55,8 @@ pub fn probe_tracks(input: &Path) -> Result<Vec<TrackMeta>> {
             .or_else(|| metadata.get("handler_name"))
             .map(|s| s.to_string());
 
-        // Best-effort audio params for display; precise values come from the decoder.
-        let codec = params.codec_name().unwrap_or_default().to_string();
+        // Best-effort codec name for display; precise values come from the decoder.
+        let codec = params.id().name().to_string();
 
         let duration_seconds = resolve_duration_seconds(
             stream_duration_ts,
@@ -72,7 +69,7 @@ pub fn probe_tracks(input: &Path) -> Result<Vec<TrackMeta>> {
 
         tracks.push(TrackMeta {
             audio_index,
-            stream_index: stream.index() as usize,
+            stream_index: stream.index(),
             codec,
             channels: 0,    // filled at decode time
             sample_rate: 0, // filled at decode time
@@ -87,6 +84,10 @@ pub fn probe_tracks(input: &Path) -> Result<Vec<TrackMeta>> {
     Ok(tracks)
 }
 
+fn is_again(e: &ffmpeg::Error) -> bool {
+    matches!(e, ffmpeg::Error::Other { errno } if *errno == libc::EAGAIN)
+}
+
 /// Decode one full audio track to 16 kHz mono f32. Opens its own `Input`.
 ///
 /// `meta.stream_index` selects the stream. Output length / SAMPLE_RATE = exact duration.
@@ -99,44 +100,56 @@ pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<Vec<f32>> {
         .stream(stream_index)
         .with_context(|| format!("no stream {stream_index}"))?;
 
-    // per-decoder intra-op threads = 1; parallelism is across workers (-j).
+    // Per-decoder intra-frame threads = 1. Parallelism is across workers (-j), not
+    // inside a single codec context, so decoding stays deterministic and cheap per worker.
     let mut codec_ctx = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
         .context("codec context from stream parameters")?;
-    codec_ctx.set_thread_count(1);
+    codec_ctx.set_threading(threading::Config {
+        kind: threading::Type::Frame,
+        count: 1,
+    });
 
     let mut decoder = codec_ctx.decoder().audio().context("open audio decoder")?;
 
-    // Input layout may be unknown; fall back to a synthesized mono/stereo layout if needed.
+    // Input format/layout may be unknown until the first frame decodes; if the layout is
+    // empty, synthesize a standard layout from the channel count so swresample can map it.
     let in_format = decoder.format();
-    let in_layout = decoder.channel_layout();
+    let in_layout = {
+        let l = decoder.ch_layout();
+        if l.channels() == 0 {
+            ffmpeg::ChannelLayout::default_for_channels(1)
+        } else {
+            l
+        }
+    };
     let in_rate = decoder.rate();
 
     let out_format = ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Packed);
-    let out_layout = ffmpeg::ChannelLayoutMask::MONO;
+    let out_layout = ffmpeg::ChannelLayout::MONO.to_owned();
     let out_rate = SAMPLE_RATE;
 
-    let mut resampler = ffmpeg::software::resampling::Context::get(
+    let mut resampler = ffmpeg::software::resampling::Context::get2(
         in_format, in_layout, in_rate, out_format, out_layout, out_rate,
     )
     .context("create resampler")?;
 
     let mut samples: Vec<f32> = Vec::new();
+    // `Audio` derefs to `Frame`, so the same buffer works for `receive_frame` and `run`.
     let mut decoded = ffmpeg::frame::Audio::empty();
     let mut resampled = ffmpeg::frame::Audio::empty();
 
-    // drain helper
+    // Drain any buffered decoded frames through the resampler.
     macro_rules! drain_frames {
         () => {
             loop {
                 match decoder.receive_frame(&mut decoded) {
                     Ok(()) => {
-                        // Feed every decoded frame through the resampler.
                         resampler
                             .run(&decoded, &mut resampled)
                             .context("resampler.run")?;
                         append_f32_mono(&mut samples, &resampled);
                     }
-                    Err(ffmpeg::Error::EAGAIN) => break,
+                    Err(e) if is_again(&e) => break,
                     Err(ffmpeg::Error::Eof) => break,
                     Err(e) => return Err(anyhow::anyhow!(e)).context("receive_frame"),
                 }
@@ -144,13 +157,14 @@ pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<Vec<f32>> {
         };
     }
 
-    for (stream, packet) in ictx.packets() {
-        if stream.index() as usize != stream_index {
+    for item in ictx.packets() {
+        let (_stream, packet) = item.context("read packet")?;
+        if packet.stream() != stream_index {
             continue;
         }
         match decoder.send_packet(&packet) {
             Ok(()) => {}
-            Err(ffmpeg::Error::EAGAIN) => {
+            Err(e) if is_again(&e) => {
                 drain_frames!();
                 decoder
                     .send_packet(&packet)
@@ -161,21 +175,28 @@ pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<Vec<f32>> {
         drain_frames!();
     }
 
-    // drain decoder
-    decoder.send_eof().context("send_eof")?;
+    // Drain the decoder.
+    match decoder.send_eof() {
+        Ok(()) => {}
+        Err(ffmpeg::Error::Eof) => {} // some codecs report eof on send_eof
+        Err(e) => return Err(anyhow::anyhow!(e)).context("send_eof"),
+    }
     drain_frames!();
 
-    // drain resampler tail
+    // Drain the resampler tail (samples buffered inside swr).
     loop {
         match resampler.flush(&mut resampled) {
-            Ok(Some(_delay)) => append_f32_mono(&mut samples, &resampled),
+            Ok(Some(_delay)) => {
+                if resampled.samples() == 0 {
+                    break;
+                }
+                append_f32_mono(&mut samples, &resampled);
+            }
             Ok(None) => break,
             Err(e) => return Err(anyhow::anyhow!(e)).context("resampler.flush"),
         }
     }
 
-    // empty tracks are reported, not an error
-    let _ = stream_index;
     Ok(samples)
 }
 

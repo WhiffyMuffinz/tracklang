@@ -113,7 +113,7 @@ pub fn run(
         tasks
             .par_iter()
             .map_init(
-                || ctx.create_state().expect("create whisper state"),
+                || detect::new_state(&ctx).expect("create whisper state from shared context"),
                 |state, task| {
                     let samples = &task.samples[task.s0..task.s1];
                     match detect::detect_language(state, samples, threads) {
