@@ -50,7 +50,7 @@ pub fn run(
     threads: usize,
     min_confidence: f32,
 ) -> Result<Vec<TrackResult>> {
-    // ---- Phase 1: parallel decode (-j caps concurrent decoder threads) ----
+    // Phase 1: parallel decode (-j caps concurrent decoder threads).
     let decode_pool = rayon::ThreadPoolBuilder::new().num_threads(jobs).build()?;
     let mut decoded: Vec<DecodedTrack> = decode_pool.install(|| {
         tracks
@@ -85,7 +85,7 @@ pub fn run(
     decoded.sort_by_key(|d| d.meta.audio_index);
     let n_tracks = decoded.len();
 
-    // ---- Phase 2: plan chunks (exact duration from decoded samples) ----
+    // Phase 2: plan chunks from the exact decoded duration.
     let mut tasks: Vec<ChunkTask> = Vec::new();
     for (slot, dt) in decoded.iter().enumerate() {
         let total = dt.samples.len();
@@ -107,7 +107,7 @@ pub fn run(
         }
     }
 
-    // ---- Phase 3: concurrent inference on ONE shared model ----
+    // Phase 3: concurrent inference on the single shared model.
     let infer_pool = rayon::ThreadPoolBuilder::new()
         .num_threads(jobs_inference)
         .build()?;
@@ -144,7 +144,7 @@ pub fn run(
     // deterministic ordering regardless of completion order
     outcomes.sort_by_key(|o| (o.track_slot, o.chunk_index));
 
-    // ---- Phase 4: assemble per-track results + confidence-weighted vote ----
+    // Phase 4: assemble per-track results and vote.
     let mut results: Vec<TrackResult> = Vec::with_capacity(n_tracks);
 
     for (slot, dt) in decoded.iter().enumerate() {
@@ -182,9 +182,6 @@ pub fn run(
         let chunks_failed = chunk_results.iter().filter(|c| c.error.is_some()).count();
         let chunks_analyzed = chunk_results.len() - chunks_failed;
 
-        // carry decode failure info into the track's chunks as a note via empty + null language
-        let _ = &dt.decode_error;
-
         results.push(TrackResult {
             meta: dt.meta.clone(),
             duration_seconds: dt.meta.duration_seconds,
@@ -195,6 +192,7 @@ pub fn run(
             n_votes: tv.n_votes,
             scores: tv.scores,
             chunks: chunk_results,
+            decode_error: dt.decode_error.clone(),
         });
     }
 

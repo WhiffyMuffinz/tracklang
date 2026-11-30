@@ -27,6 +27,8 @@ pub struct TrackResult {
     pub n_votes: usize,
     pub scores: Vec<(String, f32)>,
     pub chunks: Vec<ChunkResult>,
+    /// Set when this track's audio could not be decoded; `chunks` is then empty.
+    pub decode_error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -72,6 +74,9 @@ pub fn render_human(report: &Report) -> String {
             dur_str(t.duration_seconds),
             lang_str(&t.meta.container_language)
         ));
+        if let Some(e) = &t.decode_error {
+            out.push_str(&format!("  decode error: {}\n", e));
+        }
         out.push_str(&format!(
             "  language: {}  confidence={}  votes={}/{}\n",
             lang_str(&t.language),
@@ -122,9 +127,7 @@ fn dur_str(d: Option<f64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chunk::Chunk;
     use crate::track::TrackMeta;
-    use crate::vote::TrackVote;
     use proptest::prelude::*;
 
     fn track() -> TrackResult {
@@ -147,6 +150,7 @@ mod tests {
             track_confidence: Some(0.9),
             n_votes: 4,
             scores: vec![("en".into(), 3.6f32), ("es".into(), 0.1f32)],
+            decode_error: None,
             chunks: vec![
                 ChunkResult {
                     index: 0,
@@ -226,16 +230,6 @@ mod tests {
         r.tracks[0].language = None;
         let h = render_human(&r);
         assert!(h.contains("language: unknown"));
-    }
-
-    #[test]
-    fn roundtrip_vote_and_chunk_unused() {
-        // sanity that referenced types exist
-        let _ = TrackVote::default();
-        let _ = Chunk {
-            start_seconds: 0.0,
-            length_seconds: 1.0,
-        };
     }
 
     proptest! {

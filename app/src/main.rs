@@ -33,7 +33,6 @@ fn real_main() -> Result<()> {
 
     media::init()?;
 
-    // ---- discover audio tracks (no full decode) ----
     let all_tracks = media::probe_tracks(&input)?;
     if all_tracks.is_empty() {
         bail!("no audio tracks found in {}", input.display());
@@ -45,7 +44,6 @@ fn real_main() -> Result<()> {
         bail!("no audio tracks match the requested --track selection");
     }
 
-    // ---- load model ONCE ----
     let use_gpu = !cli.no_gpu;
     let model_str = cli.model.to_string_lossy().to_string();
     let ctx = detect::load_model(&model_str, use_gpu, cli.gpu_device, cli.flash_attn)?;
@@ -58,7 +56,7 @@ fn real_main() -> Result<()> {
     }
 
     let jobs = cli.jobs as usize;
-    // inference concurrency; Vulkan default 1 unless user asks. keep it simple: default = jobs.
+    // inference concurrency: default to the decode job count when the user doesn't set it.
     let jobs_inference = cli
         .jobs_inference
         .map(|n| n as usize)
@@ -79,7 +77,6 @@ fn real_main() -> Result<()> {
         );
     }
 
-    // ---- run pipeline ----
     let tracks = pipeline::run(
         &input,
         selected,

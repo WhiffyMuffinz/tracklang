@@ -6,7 +6,8 @@ use anyhow::Result;
 use whisper_rs::{WhisperContext, WhisperContextParameters, WhisperError, WhisperState};
 
 /// Build `WhisperContextParameters`. The `'static` lifetime is fine because the
-/// default DTW parameters borrow nothing. Vulkan `vulkan` feature turns `_gpu` on.
+/// default DTW parameters borrow nothing. `use_gpu` comes from the caller (`--no-gpu`);
+/// it only matters at runtime if the build has the `vulkan` feature.
 pub fn context_params(
     use_gpu: bool,
     gpu_device: i32,

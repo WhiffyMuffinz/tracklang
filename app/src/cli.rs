@@ -26,7 +26,7 @@ pub struct Cli {
     #[arg(short = 'j', long = "jobs", default_value_t = num_cpus(), value_parser = clap::value_parser!(u64).range(1..))]
     pub jobs: u64,
 
-    /// Concurrent inference workers sharing the single loaded model. Default: jobs (1 when Vulkan).
+    /// Concurrent inference workers sharing the single loaded model. Default: jobs.
     #[arg(long = "jobs-inference", value_parser = clap::value_parser!(u64).range(1..))]
     pub jobs_inference: Option<u64>,
 
