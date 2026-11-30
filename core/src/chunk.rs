@@ -1,7 +1,10 @@
 //! Chunk planning. Pure, hermetic.
 //!
-//! Cuts a track of duration `D` into at most `c` contiguous chunks of length `t`.
+//! Cuts a track of duration `D` into at most `c` evenly spaced chunks of length `t`.
 //! `t` is `CHUNK_SECONDS` (30s) because whisper language detection only reads ~30s.
+//!
+//! Rule: `n = min(c, floor(D/t))` chunks spread across the whole track, chunk `k`
+//! centered at `(k + 0.5) * D / n`. If `D <= t` the whole track is one chunk.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +16,11 @@ pub struct Chunk {
     pub length_seconds: f64,
 }
 
-/// Plan up to `max_chunks` contiguous chunks of `CHUNK_SECONDS`.
+/// Plan up to `max_chunks` evenly spaced chunks of `CHUNK_SECONDS`.
+///
+/// Chunk `k` (of `n`) is centered at `(k + 0.5) * D / n`, so the chunks are spread
+/// across the whole track rather than packed at the start. `n = min(c, floor(D/t))`;
+/// when `D <= t` the whole track is a single chunk.
 pub fn plan_chunks(duration_seconds: f64, max_chunks: usize) -> Vec<Chunk> {
     plan_chunks_with(duration_seconds, max_chunks, CHUNK_SECONDS)
 }
@@ -40,24 +47,18 @@ pub fn plan_chunks_with(
         }];
     }
 
-    // d > t
+    // d > t: spread n chunks across the whole track, chunk k centered at (k + 0.5) * d / n.
     let fit = (d / t).floor().max(1.0) as usize;
     let n = c.min(fit);
-    if n == 1 {
-        // too little time for two, or c == 1: one length-t slice centered in the middle
-        let start = (d - t) / 2.0;
-        vec![Chunk {
-            start_seconds: start,
-            length_seconds: t,
-        }]
-    } else {
-        (0..n)
-            .map(|k| Chunk {
-                start_seconds: (k as f64) * t,
+    (0..n)
+        .map(|k| {
+            let center = (k as f64 + 0.5) * d / n as f64;
+            Chunk {
+                start_seconds: (center - t / 2.0).max(0.0),
                 length_seconds: t,
-            })
-            .collect()
-    }
+            }
+        })
+        .collect()
 }
 
 /// Number of chunks `plan_chunks_with` will produce (pure; mirrors the rules).
@@ -122,20 +123,37 @@ mod tests {
         assert!((v[0].length_seconds - 30.0).abs() < 1e-9);
     }
 
+    fn starts(v: &[Chunk]) -> Vec<f64> {
+        v.iter().map(|c| c.start_seconds).collect()
+    }
+    fn approx(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
     #[test]
-    fn contiguous_when_fewer_than_fit() {
-        let v = plan_chunks_with(100.0, 5, 30.0); // fit=3, c=5 -> 3
-        let starts: Vec<f64> = v.iter().map(|c| c.start_seconds).collect();
-        assert_eq!(starts, vec![0.0, 30.0, 60.0]);
+    fn evenly_spaced_when_fewer_than_fit() {
+        // d=100, fit=3, c=5 -> n=3, step=100/3, centered at (k+0.5)*100/3
+        let v = plan_chunks_with(100.0, 5, 30.0);
+        let s = starts(&v);
+        assert_eq!(v.len(), 3);
+        assert!(approx(s[0], 100.0 / 3.0 / 2.0 - 15.0)); // 1.6667
+        assert!(approx(s[1], 150.0 / 3.0 - 15.0)); // 35.0
+        assert!(approx(s[2], 250.0 / 3.0 - 15.0)); // 68.3333
         assert!(v.iter().all(|c| (c.length_seconds - 30.0).abs() < 1e-9));
     }
 
     #[test]
-    fn capped_by_c() {
-        let v = plan_chunks_with(300.0, 5, 30.0); // fit=10, c=5 -> 5
+    fn evenly_spaced_capped_by_c() {
+        // d=300, fit=10, c=5 -> n=5, step=60, centered at (k+0.5)*60
+        let v = plan_chunks_with(300.0, 5, 30.0);
+        let s = starts(&v);
         assert_eq!(v.len(), 5);
-        let starts: Vec<f64> = v.iter().map(|c| c.start_seconds).collect();
-        assert_eq!(starts, vec![0.0, 30.0, 60.0, 90.0, 120.0]);
+        assert!(approx(s[0], 15.0));
+        assert!(approx(s[1], 75.0));
+        assert!(approx(s[2], 135.0));
+        assert!(approx(s[3], 195.0));
+        assert!(approx(s[4], 255.0));
+        assert!(v.iter().all(|c| (c.length_seconds - 30.0).abs() < 1e-9));
     }
 
     #[test]
@@ -195,10 +213,12 @@ mod tests {
                 prop_assert!(w[0].start_seconds < w[1].start_seconds);
                 prop_assert!(w[0].start_seconds + w[0].length_seconds <= w[1].start_seconds + 1e-9);
             }
-            // contiguous for n>=2
+            // evenly spaced for n>=2: chunk k centered at (k + 0.5) * d / n
             if chunks.len() > 1 {
-                for w in chunks.windows(2) {
-                    prop_assert!((w[1].start_seconds - (w[0].start_seconds + t)).abs() < 1e-9);
+                let n = chunks.len() as f64;
+                for (k, ch) in chunks.iter().enumerate() {
+                    let want = (k as f64 + 0.5) * d / n - t / 2.0;
+                    prop_assert!((ch.start_seconds - want).abs() < 1e-9);
                 }
             }
             // monotonic in c

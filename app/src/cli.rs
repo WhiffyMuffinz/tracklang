@@ -17,7 +17,8 @@ pub struct Cli {
     #[arg(short = 'm', long = "model", env = "TRACKLANG_MODEL")]
     pub model: PathBuf,
 
-    /// Max chunks per track. `c` is a max; if a track is too short, as many 30 s chunks as fit.
+    /// Max chunks per track, evenly spaced across the whole track. `c` is a max; if a
+    /// track is too short, as many 30 s chunks as fit (and the chunks fill the track).
     #[arg(short = 'c', long = "max-chunks", default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..))]
     pub max_chunks: u64,
 
