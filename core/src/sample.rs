@@ -100,7 +100,6 @@ mod tests {
             .collect();
         let v = f32le_bytes_to_f32(&b);
         assert_eq!(v, vec![1.0, -0.5, 2.0]);
-        // trailing partial ignored
         assert_eq!(f32le_bytes_to_f32(&[1, 0, 0]), Vec::<f32>::new());
         assert_eq!(f32le_bytes_to_f32(&[]), Vec::<f32>::new());
     }

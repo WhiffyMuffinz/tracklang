@@ -1,7 +1,6 @@
-//! In-process media decoding via ffmpeg-the-third. No external ffmpeg/ffprobe.
-//!
-//! Every worker opens its OWN `Input`, demuxer, decoder and resampler. Nothing
-//! mutable is shared across threads. Output is 16 kHz mono `f32` PCM in [-1,1].
+//! In-process media decoding via ffmpeg-the-third; no external ffmpeg/ffprobe.
+//! Each worker opens its own input, decoder and resampler, so nothing mutable is shared.
+//! Output is 16 kHz mono `f32` PCM in [-1,1].
 
 use std::path::Path;
 
@@ -34,7 +33,6 @@ pub fn probe_tracks(input: &Path) -> Result<Vec<TrackMeta>> {
 
     for stream in ictx.streams() {
         let params = stream.parameters();
-        // Only audio streams.
         let is_audio = matches!(params.medium(), ffmpeg::media::Type::Audio);
         if !is_audio {
             continue;
@@ -88,11 +86,9 @@ fn is_again(e: &ffmpeg::Error) -> bool {
     matches!(e, ffmpeg::Error::Other { errno } if *errno == libc::EAGAIN)
 }
 
-/// Decode one full audio track to 16 kHz mono f32. Opens its own `Input`.
-///
-/// `meta.stream_index` selects the stream. Returns the decoded samples plus the
-/// source channel count and sample rate (the container's, before resampling to
-/// 16 kHz mono) so the caller can fill in `TrackMeta`. Output length / SAMPLE_RATE = exact duration.
+/// Decode one audio track to 16 kHz mono f32, opening its own input. Selects the stream by
+/// `meta.stream_index` and returns samples plus the source channel count and sample rate
+/// (before resampling) so the caller can fill in `TrackMeta`.
 pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<(Vec<f32>, u16, u32)> {
     let mut ictx =
         ffmpeg::format::input(input).with_context(|| format!("open input {}", input.display()))?;
@@ -102,8 +98,8 @@ pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<(Vec<f32>, u16, u3
         .stream(stream_index)
         .with_context(|| format!("no stream {stream_index}"))?;
 
-    // Per-decoder intra-frame threads = 1. Parallelism is across workers (-j), not
-    // inside a single codec context, so decoding stays deterministic and cheap per worker.
+    // One intra-frame thread per decoder; parallelism comes from workers (-j), not the
+    // codec context, which keeps decoding deterministic and cheap per worker.
     let mut codec_ctx = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
         .context("codec context from stream parameters")?;
     codec_ctx.set_threading(threading::Config {
@@ -113,8 +109,8 @@ pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<(Vec<f32>, u16, u3
 
     let mut decoder = codec_ctx.decoder().audio().context("open audio decoder")?;
 
-    // Input format/layout may be unknown until the first frame decodes; if the layout is
-    // empty, synthesize a standard layout from the channel count so swresample can map it.
+    // The layout may be unknown until the first frame; synthesize one from the channel
+    // count when empty so swresample can map it.
     let in_format = decoder.format();
     let in_layout = {
         let l = decoder.ch_layout();
@@ -142,7 +138,6 @@ pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<(Vec<f32>, u16, u3
     let mut decoded = ffmpeg::frame::Audio::empty();
     let mut resampled = ffmpeg::frame::Audio::empty();
 
-    // Drain any buffered decoded frames through the resampler.
     macro_rules! drain_frames {
         () => {
             loop {
@@ -179,7 +174,6 @@ pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<(Vec<f32>, u16, u3
         drain_frames!();
     }
 
-    // Drain the decoder.
     match decoder.send_eof() {
         Ok(()) => {}
         Err(ffmpeg::Error::Eof) => {} // some codecs report eof on send_eof
@@ -204,7 +198,6 @@ pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<(Vec<f32>, u16, u3
     Ok((samples, in_channels, in_rate))
 }
 
-/// Append a resampled output frame's mono f32 samples.
 fn append_f32_mono(out: &mut Vec<f32>, frame: &ffmpeg::frame::Audio) {
     let nb = frame.samples();
     if nb == 0 {

@@ -1,10 +1,5 @@
-//! Chunk planning. Pure, hermetic.
-//!
-//! Cuts a track of duration `D` into at most `c` evenly spaced chunks of length `t`.
-//! `t` is `CHUNK_SECONDS` (30s) because whisper language detection only reads ~30s.
-//!
-//! Rule: `n = min(c, floor(D/t))` chunks spread across the whole track, chunk `k`
-//! centered at `(k + 0.5) * D / n`. If `D <= t` the whole track is one chunk.
+//! Chunk planning for language detection. Whisper reads only ~30 s at a time, so
+//! tracks are cut into evenly spaced `CHUNK_SECONDS` windows across the whole duration.
 
 use serde::{Deserialize, Serialize};
 
@@ -34,12 +29,10 @@ pub fn plan_chunks_with(
     let d = duration_seconds;
     let c = max_chunks.max(1);
 
-    // no chunks for bad duration or bad chunk length
     if !d.is_finite() || d <= 0.0 || !t.is_finite() || t <= 0.0 {
         return Vec::new();
     }
 
-    // not enough for even one full chunk: use the whole track
     if d <= t {
         return vec![Chunk {
             start_seconds: 0.0,
@@ -47,7 +40,6 @@ pub fn plan_chunks_with(
         }];
     }
 
-    // d > t: spread n chunks across the whole track, chunk k centered at (k + 0.5) * d / n.
     let fit = (d / t).floor().max(1.0) as usize;
     let n = c.min(fit);
     (0..n)
@@ -79,7 +71,6 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    // ---- unit tests (worked table, t=30, c=5) ----
     #[test]
     fn whole_track_when_d_le_t() {
         let v = plan_chunks_with(20.0, 5, 30.0);
@@ -107,7 +98,7 @@ mod tests {
     #[test]
     fn centered_when_d_lt_2t() {
         let v = plan_chunks_with(15.0, 5, 30.0);
-        // d=15 < 30 -> whole track (not 30, can't fit 30). So this is whole-track.
+        // d < t cannot fit a 30 s chunk, so the whole track is used.
         assert_eq!(
             v,
             vec![Chunk {
@@ -115,7 +106,6 @@ mod tests {
                 length_seconds: 15.0
             }]
         );
-        // d=59.9 (> t, < 2t): one centered 30
         let v = plan_chunks_with(59.9, 5, 30.0);
         assert_eq!(v.len(), 1);
         let s = (59.9 - 30.0) / 2.0;
@@ -136,9 +126,9 @@ mod tests {
         let v = plan_chunks_with(100.0, 5, 30.0);
         let s = starts(&v);
         assert_eq!(v.len(), 3);
-        assert!(approx(s[0], 100.0 / 3.0 / 2.0 - 15.0)); // 1.6667
-        assert!(approx(s[1], 150.0 / 3.0 - 15.0)); // 35.0
-        assert!(approx(s[2], 250.0 / 3.0 - 15.0)); // 68.3333
+        assert!(approx(s[0], 100.0 / 3.0 / 2.0 - 15.0));
+        assert!(approx(s[1], 150.0 / 3.0 - 15.0));
+        assert!(approx(s[2], 250.0 / 3.0 - 15.0));
         assert!(v.iter().all(|c| (c.length_seconds - 30.0).abs() < 1e-9));
     }
 
@@ -191,7 +181,6 @@ mod tests {
         assert_eq!(a, b);
     }
 
-    // ---- property tests ----
     proptest! {
         #[test]
         fn properties(
@@ -200,15 +189,12 @@ mod tests {
             t in 0.5f64..200.0f64,
         ) {
             let chunks = plan_chunks_with(d, c, t);
-            // count
             prop_assert_eq!(chunks.len(), expected_chunk_count(d, c, t));
-            // bounds
             for ch in &chunks {
                 prop_assert!(ch.start_seconds >= 0.0);
                 prop_assert!(ch.length_seconds > 0.0 && ch.length_seconds <= t + 1e-9);
                 prop_assert!(ch.start_seconds + ch.length_seconds <= d + 1e-9);
             }
-            // sorted, non-overlapping
             for w in chunks.windows(2) {
                 prop_assert!(w[0].start_seconds < w[1].start_seconds);
                 prop_assert!(w[0].start_seconds + w[0].length_seconds <= w[1].start_seconds + 1e-9);
@@ -221,7 +207,6 @@ mod tests {
                     prop_assert!((ch.start_seconds - want).abs() < 1e-9);
                 }
             }
-            // monotonic in c
             let more = plan_chunks_with(d, c + 5, t);
             prop_assert!(more.len() >= chunks.len());
         }

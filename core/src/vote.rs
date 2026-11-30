@@ -41,7 +41,6 @@ pub fn vote(chunks: &[ChunkObservation], min_confidence: f32) -> TrackVote {
     }
 
     let mut scores: Vec<(String, f64)> = acc.into_iter().collect();
-    // score descending, then language ascending
     scores.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     let scores_f32: Vec<(String, f32)> =
@@ -59,7 +58,7 @@ pub fn vote(chunks: &[ChunkObservation], min_confidence: f32) -> TrackVote {
         (winner, conf)
     };
 
-    // drop zero-score languages is not required; keep all counted.
+    // Keep zero-score languages in `scores`; they still contributed votes.
     TrackVote {
         language,
         track_confidence,
@@ -176,11 +175,9 @@ mod tests {
                 confs.into_iter().enumerate().map(|(i, c)| obs(&format!("l{}", i), c)).collect();
             let v = vote(&obs_data, min);
             prop_assert!(v.n_votes <= obs_data.len());
-            // sorted desc
             for w in v.scores.windows(2) {
                 prop_assert!(w[0].1 >= w[1].1 - 1e-6);
             }
-            // sum(scores) ~ total
             let sum: f32 = v.scores.iter().map(|(_,s)| s).sum();
             let counted: f32 = obs_data.iter().filter(|o| o.confidence.is_finite() && o.confidence >= min).map(|o| o.confidence).sum();
             prop_assert!((sum - counted).abs() < 1e-3);
