@@ -55,28 +55,37 @@ jobs:
   # outstanding vulnerabilities and no ignore is needed; if a future advisory
   # has no fix, add it explicitly with `--ignore <ID>` plus a comment naming
   # the reason and a tracking issue, never blanket-quiet the audit.
+  #
+  # Runs cargo audit directly instead of rustsec/audit-check: that action was
+  # archived end-of-life on 2026-12-14 and its README points elsewhere.
   audit:
     name: Security audit
-    runs-on: ubuntu-latest
+    runs-on: actions-runners-tracklang
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          toolchain: stable
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: cargo audit
+        run: cargo audit
 
   # MSRV guard: the workspace declares rust-version = "1.88"; build and test
   # on exactly that toolchain so an accidental dependency on newer std APIs
   # fails here instead of in a user's build.
   msrv:
     name: MSRV 1.88
-    runs-on: ubuntu-latest
+    runs-on: actions-runners-tracklang
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+          sudo apt-get install -y build-essential cmake pkg-config libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev
+      - name: Install Rust 1.88
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.88.0
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -89,12 +98,11 @@ jobs:
 
   # Compile/build validation of the Vulkan feature, mirroring the lint job's
   # shape. Runtime inference against a real Vulkan device is covered by the
-  # nightly lavapipe E2E (schedule below); this job only proves the feature
-  # flag combination builds with the system Vulkan loader and shader
-  # compiler available.
+  # nightly lavapipe E2E; this job only proves the feature flag combination
+  # builds with the system Vulkan loader and shader compiler available.
   vulkan:
     name: Vulkan build
-    runs-on: ubuntu-latest
+    runs-on: actions-runners-tracklang
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install system dependencies
@@ -102,7 +110,12 @@ jobs:
           sudo apt-get update
           # glslc (not glslang-tools) provides the shader compiler ggml-vulkan's
           # FindVulkan check requires; glslang-tools only ships glslangValidator.
-          sudo apt-get install -y libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev libvulkan-dev glslang-tools glslc
+          sudo apt-get install -y build-essential cmake pkg-config libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev libvulkan-dev glslang-tools glslc
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: clippy
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build with vulkan feature
         run: cargo build --workspace --locked --features vulkan

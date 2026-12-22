@@ -15,10 +15,19 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Pinned to an immutable revision of ggerganov/whisper.cpp on Hugging Face
+  # (main moves; resolve/<sha> never does). The checksum below is verified
+  # after download so a mutated or truncated artifact fails the job.
+  MODEL_REV: 5359861c739e955e79d9a303bcbc70fb988958b1
+  MODEL_SHA256: be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21
+  # Multilingual tiny (no .en suffix): detects more than one language.
+  MODEL_FILE: ggml-tiny.bin
+
 jobs:
   vulkan-e2e:
     name: Vulkan inference E2E (lavapipe)
-    runs-on: ubuntu-latest
+    runs-on: actions-runners-tracklang
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install system dependencies
@@ -26,37 +35,54 @@ jobs:
           sudo apt-get update
           # glslc ships the shader compiler ggml-vulkan needs; glslang-tools
           # alone does not provide it on ubuntu-latest.
-          sudo apt-get install -y libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev libvulkan-dev glslang-tools glslc mesa-vulkan-drivers vulkan-tools jq
+          sudo apt-get install -y build-essential cmake pkg-config libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev libvulkan-dev glslang-tools glslc mesa-vulkan-drivers vulkan-tools jq
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build with vulkan feature
         run: cargo build --workspace --locked --release --features vulkan
       - name: Confirm lavapipe is discoverable
         run: |
-          vulkaninfo --summary | grep -ilavapipe
-      - name: Download multilingual model
+          vulkaninfo --summary | grep -qi lavapipe
+      - name: Download pinned multilingual model
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/models"
-          curl -fsSL -o "$RUNNER_TEMP/models/ggml-tiny.bin" \
-            https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
+          curl -fsSL -o "$RUNNER_TEMP/models/$MODEL_FILE" \
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/$MODEL_REV/$MODEL_FILE"
+          echo "$MODEL_SHA256  $RUNNER_TEMP/models/$MODEL_FILE" | sha256sum -c -
       - name: Run E2E on lavapipe
         env:
           # Force the software ICD so the job never depends on host GPU drivers.
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
         run: |
           set -euo pipefail
+          model="$RUNNER_TEMP/models/$MODEL_FILE"
           out="$RUNNER_TEMP/report.json"
           ./target/release/tracklang \
-            --model "$RUNNER_TEMP/models/ggml-tiny.bin" \
+            --model "$model" \
             --format json \
             app/tests/fixtures/multi_audio.mkv > "$out"
+
           # The report must be valid JSON with one entry per audio track.
           jq -e '.tracks | length == 2' "$out" > /dev/null
           jq -e '.tracks[].stream_index' "$out" > /dev/null
+
+          # Inference must have actually produced results: chunks exist, the
+          # model is multilingual, none of the chunks errored, and at least
+          # one chunk was counted toward the vote.
+          jq -e '[.tracks[].chunks[]] | length > 0' "$out" > /dev/null
+          jq -e '.multilingual == true' "$out" > /dev/null
+          jq -e '[.tracks[].chunks[] | select(.error != null)] | length == 0' "$out" > /dev/null
+          jq -e '[.tracks[].chunks[] | select(.counted)] | length > 0' "$out" > /dev/null
+
           # Determinism: a second run over the same input must produce the
           # same per-chunk language/confidence decisions.
           out2="$RUNNER_TEMP/report2.json"
           ./target/release/tracklang \
-            --model "$RUNNER_TEMP/models/ggml-tiny.bin" \
+            --model "$model" \
             --format json \
             app/tests/fixtures/multi_audio.mkv > "$out2"
           jq -S '.tracks[].chunks | map({start_seconds, language, confidence, counted, skipped, error})' "$out" > "$RUNNER_TEMP/a.json"

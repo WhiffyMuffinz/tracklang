@@ -129,21 +129,33 @@ fn mono_44k1_resamples_to_16k() {
 }
 
 /// The 5.1 DC fixture holds constant per-channel levels. Summing with the
-/// weights from core::downmix gives exactly the expected DC offset; the test
-/// recomputes the expected level from the same weights and checks the decoded
-/// samples match it within tolerance.
+/// ffmpeg-CLI `-ac 1` weights gives exactly the expected DC offset.
+///
+/// The expected weights are pinned here as literals, not recomputed from
+/// `downmix_weights(6)`: the test must fail if the implementation's LFE
+/// weight (or any other) changes, which a self-referential expectation
+/// would silently absorb.
 #[test]
 fn flat51_downmix_matches_weighted_sum() {
     use tracklang_core::downmix::downmix_weights;
 
-    // Channel levels written by the fixture: 0.3, -0.2, 0.4, 0.9, -0.1, 0.25
-    // in FL FR FC LFE BL BR order. LFE weight is zero, so its 0.9 must not
-    // leak into the sum.
-    let levels = [0.3f64, -0.2, 0.4, 0.9, -0.1, 0.25];
+    // ffmpeg CLI -ac 1 coefficients for 5.1, FL FR FC LFE BL BR order, from
+    // the measurement table in core/src/downmix.rs, hardcoded independently.
+    let expected_weights = [0.207107f64, 0.207107, 0.292893, 0.0, 0.146447, 0.146447];
     let weights = downmix_weights(6);
+    assert_eq!(
+        weights, expected_weights,
+        "implementation weights drifted from the pinned CLI table"
+    );
+    assert_eq!(weights[3], 0.0, "LFE must be excluded from the downmix");
+
+    // Channel levels written by the fixture in the same FL FR FC LFE BL BR
+    // order. The LFE level (0.9) is deliberately loud: if LFE ever leaked
+    // into the sum the measured mean would move far past tolerance.
+    let levels = [0.3f64, -0.2, 0.4, 0.9, -0.1, 0.25];
     let expected_dc: f64 = levels
         .iter()
-        .zip(weights.iter())
+        .zip(expected_weights.iter())
         .map(|(&x, &w)| w * x)
         .sum();
 
