@@ -4,6 +4,7 @@ members = ["core", "app"]
 
 [workspace.package]
 edition = "2024"
+rust-version = "1.88"
 license = "Unlicense"
 
 [profile.release]

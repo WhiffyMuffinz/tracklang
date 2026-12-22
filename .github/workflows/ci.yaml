@@ -50,6 +50,63 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
 
+  # Blocking security gate. cargo audit fails on any unacknowledged advisory
+  # in the committed lockfile. As of this writing the dependency tree has no
+  # outstanding vulnerabilities and no ignore is needed; if a future advisory
+  # has no fix, add it explicitly with `--ignore <ID>` plus a comment naming
+  # the reason and a tracking issue, never blanket-quiet the audit.
+  audit:
+    name: Security audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  # MSRV guard: the workspace declares rust-version = "1.88"; build and test
+  # on exactly that toolchain so an accidental dependency on newer std APIs
+  # fails here instead of in a user's build.
+  msrv:
+    name: MSRV 1.88
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: 1.88.0
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - name: Check MSRV build
+        run: cargo build --workspace --locked
+      - name: Check MSRV tests compile and pass
+        run: cargo test --workspace --locked
+
+  # Compile/build validation of the Vulkan feature, mirroring the lint job's
+  # shape. Runtime inference against a real Vulkan device is covered by the
+  # nightly lavapipe E2E (schedule below); this job only proves the feature
+  # flag combination builds with the system Vulkan loader and shader
+  # compiler available.
+  vulkan:
+    name: Vulkan build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev libvulkan-dev glslang-tools
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build with vulkan feature
+        run: cargo build --workspace --locked --features vulkan
+      - name: Clippy with vulkan feature
+        run: cargo clippy --workspace --all-targets --locked --features vulkan -- -D warnings
+
   # Turns a version bump merged to main into a tag. Bumping stays a normal
   # commit; this job only creates the tag when the version has none yet, so
   # merges without a bump (or already-tagged versions) are a no-op.
