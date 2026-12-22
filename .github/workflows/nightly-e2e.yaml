@@ -24,7 +24,9 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev libvulkan-dev glslang-tools mesa-vulkan-drivers vulkan-tools jq
+          # glslc ships the shader compiler ggml-vulkan needs; glslang-tools
+          # alone does not provide it on ubuntu-latest.
+          sudo apt-get install -y libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev libvulkan-dev glslang-tools glslc mesa-vulkan-drivers vulkan-tools jq
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build with vulkan feature
         run: cargo build --workspace --locked --release --features vulkan
