@@ -1,6 +1,11 @@
 //! Concurrency pipeline: parallel decode + concurrent inference on one shared model.
+//!
+//! Decoding and inference are injected through [`AudioDecoder`] and
+//! [`DetectorFactory`] so the orchestration can be exercised without FFmpeg
+//! or a Whisper model. [`run`] wires the real implementations; tests supply
+//! fakes and call [`run_with`].
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -25,6 +30,71 @@ pub struct Sampling {
     pub skip_edge_percent: f64,
     /// Chunks with mean volume below this (dB) are skipped as silent.
     pub silence_db: f64,
+}
+
+/// One track's audio as 16 kHz mono f32, plus the source channel count and
+/// sample rate (before resampling) so the caller can fill in `TrackMeta`.
+pub trait AudioDecoder: Send + Sync {
+    fn decode(&self, meta: &TrackMeta) -> Result<(Vec<f32>, u16, u32)>;
+}
+
+/// Per-chunk language detection on one worker; returns `(language, confidence)`.
+pub trait ChunkDetector: Send {
+    fn detect(&mut self, samples: &[f32], threads: usize) -> Result<(String, f32)>;
+}
+
+/// Creates one detector per inference worker from the shared model.
+///
+/// Returns `Result` so worker-initialization failures surface as chunk errors
+/// instead of panicking the pool.
+pub trait DetectorFactory: Send + Sync {
+    fn create(&self) -> Result<Box<dyn ChunkDetector>>;
+}
+
+/// Decodes every track through [`media::decode_track`] against one input file.
+pub struct MediaDecoder {
+    input: PathBuf,
+}
+
+impl MediaDecoder {
+    pub fn new(input: &Path) -> Self {
+        Self {
+            input: input.to_path_buf(),
+        }
+    }
+}
+
+impl AudioDecoder for MediaDecoder {
+    fn decode(&self, meta: &TrackMeta) -> Result<(Vec<f32>, u16, u32)> {
+        media::decode_track(&self.input, meta)
+    }
+}
+
+/// Builds per-worker `WhisperState`s from one shared [`WhisperContext`].
+pub struct WhisperDetectorFactory {
+    ctx: Arc<WhisperContext>,
+}
+
+impl WhisperDetectorFactory {
+    pub fn new(ctx: Arc<WhisperContext>) -> Self {
+        Self { ctx }
+    }
+}
+
+impl DetectorFactory for WhisperDetectorFactory {
+    fn create(&self) -> Result<Box<dyn ChunkDetector>> {
+        detect::new_state(&self.ctx)
+            .map(|state| Box::new(WhisperDetector(state)) as Box<dyn ChunkDetector>)
+            .map_err(Into::into)
+    }
+}
+
+struct WhisperDetector(whisper_rs::WhisperState);
+
+impl ChunkDetector for WhisperDetector {
+    fn detect(&mut self, samples: &[f32], threads: usize) -> Result<(String, f32)> {
+        detect::detect_language(&mut self.0, samples, threads).map_err(Into::into)
+    }
 }
 
 struct DecodedTrack {
@@ -75,6 +145,33 @@ pub fn run(
     min_confidence: f32,
     sampling: Sampling,
 ) -> Result<Vec<TrackResult>> {
+    run_with(
+        &MediaDecoder::new(input),
+        &WhisperDetectorFactory::new(ctx),
+        tracks,
+        max_chunks,
+        jobs,
+        jobs_inference,
+        threads,
+        min_confidence,
+        sampling,
+    )
+}
+
+/// Orchestration core, injectable for tests. [`run`] is this with the real
+/// FFmpeg decoder and Whisper backend.
+#[allow(clippy::too_many_arguments)]
+pub fn run_with(
+    decoder: &dyn AudioDecoder,
+    model: &dyn DetectorFactory,
+    tracks: Vec<TrackMeta>,
+    max_chunks: usize,
+    jobs: usize,
+    jobs_inference: usize,
+    threads: usize,
+    min_confidence: f32,
+    sampling: Sampling,
+) -> Result<Vec<TrackResult>> {
     // Phase 1: parallel decode (-j caps concurrent decoder threads).
     let decode_pool = rayon::ThreadPoolBuilder::new().num_threads(jobs).build()?;
     let mut decoded: Vec<DecodedTrack> = decode_pool.install(|| {
@@ -82,7 +179,7 @@ pub fn run(
             .par_iter()
             .map(|meta| {
                 let mut meta = meta.clone();
-                match media::decode_track(input, &meta) {
+                match decoder.decode(&meta) {
                     Ok((samples, channels, sample_rate)) => {
                         meta.duration_seconds = Some(duration_seconds(samples.len(), SAMPLE_RATE));
                         meta.channels = channels;
@@ -146,7 +243,9 @@ pub fn run(
         }
     }
 
-    // Phase 3: concurrent inference on the single shared model.
+    // Phase 3: concurrent inference on the single shared model. Worker
+    // creation is fallible: a worker whose state cannot be built reports
+    // errors for the chunks it receives instead of panicking the pool.
     let infer_pool = rayon::ThreadPoolBuilder::new()
         .num_threads(jobs_inference)
         .build()?;
@@ -154,7 +253,11 @@ pub fn run(
         tasks
             .par_iter()
             .map_init(
-                || detect::new_state(&ctx).expect("create whisper state from shared context"),
+                || {
+                    model
+                        .create()
+                        .map_err(|e| format!("inference worker init failed: {e:#}"))
+                },
                 |state, task| {
                     if task.silence_reason.is_some() {
                         return ChunkOutcome {
@@ -168,8 +271,23 @@ pub fn run(
                             error: None,
                         };
                     }
+                    let detector = match state {
+                        Ok(detector) => detector,
+                        Err(init_error) => {
+                            return ChunkOutcome {
+                                track_slot: task.track_slot,
+                                chunk_index: task.chunk_index,
+                                chunk: task.chunk,
+                                volume_db: task.volume_db,
+                                language: None,
+                                confidence: None,
+                                skipped: None,
+                                error: Some(init_error.clone()),
+                            };
+                        }
+                    };
                     let samples = &task.samples[task.s0..task.s1];
-                    match detect::detect_language(state, samples, threads) {
+                    match detector.detect(samples, threads) {
                         Ok((language, confidence)) => ChunkOutcome {
                             track_slot: task.track_slot,
                             chunk_index: task.chunk_index,
