@@ -54,16 +54,16 @@ fn rms_db(samples: &[f32]) -> f64 {
 /// absorb cross-version swresample rounding and 16-bit quantization.
 const SINE_SOURCE_RMS_DB: f64 = -21.07;
 
-/// Decoded length must be ~3 s at 16 kHz. Older FFmpeg versions drop more
-/// tail samples in the swresample flush than newer ones (CI runners decoded
-/// 45825 of 48000 samples, 95.5%), so only a lower bound is checked: at
-/// least 90% of the expected count. Levels below are unaffected because the
-/// signal is constant-density throughout.
+/// Decoded length must be ~3 s at 16 kHz. The decode path now drains the
+/// resampler the way the ffmpeg CLI does, so measured on FFmpeg 6.x and 8.x
+/// the count is exact (48000 for every 3 s fixture, both resample ratios);
+/// the window only absorbs residual filter-version differences.
 fn assert_about_three_seconds(samples: &[f32], context: &str) {
     let expected = 3 * SAMPLE_RATE as usize;
+    let delta = samples.len() as i64 - expected as i64;
     assert!(
-        samples.len() * 10 >= expected * 9,
-        "{context}: expected at least 90% of {expected} samples at 16 kHz, got {}",
+        delta.abs() <= 256,
+        "{context}: expected {expected} +/- 256 samples at 16 kHz, got {}",
         samples.len()
     );
 }

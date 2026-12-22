@@ -126,6 +126,7 @@ pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<(Vec<f32>, u16, u3
 
     let out_format = ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Packed);
     let out_layout = ffmpeg::ChannelLayout::MONO.to_owned();
+    let out_layout_mask = out_layout.mask().unwrap();
     let out_rate = SAMPLE_RATE;
 
     // For simple integer/float decoder outputs, mix channels here with the
@@ -158,30 +159,46 @@ pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<(Vec<f32>, u16, u3
     .context("create resampler")?;
 
     let mut samples: Vec<f32> = Vec::new();
-    // `Audio` derefs to `Frame`, so the same buffer works for `receive_frame` and `run`.
+    // `Audio` derefs to `Frame`, so the same buffer works for `receive_frame`.
     let mut decoded = ffmpeg::frame::Audio::empty();
     // Staging frame for the manual downmix: one mono float plane per decoded frame.
     let mut mono = ffmpeg::frame::Audio::empty();
     // Per-channel float scratch, reused across frames (ch * samples floats).
     let mut scratch: Vec<f32> = Vec::new();
-    let mut resampled = ffmpeg::frame::Audio::empty();
 
     macro_rules! drain_frames {
         () => {
             loop {
                 match decoder.receive_frame(&mut decoded) {
                     Ok(()) => {
-                        if manual_downmix {
+                        let resample_src: &ffmpeg::frame::Audio = if manual_downmix {
                             mix_to_mono(&mut mono, &decoded, &weights, &mut scratch)
                                 .context("downmix frame")?;
-                            resampler
-                                .run(&mono, &mut resampled)
-                                .context("resampler.run")?;
+                            &mono
                         } else {
-                            resampler
-                                .run(&decoded, &mut resampled)
-                                .context("resampler.run")?;
-                        }
+                            &decoded
+                        };
+
+                        // A fresh output frame with room for the whole expected
+                        // output, every call. Do not reuse one frame across
+                        // calls: `swr_convert_frame` treats an attached output
+                        // frame's `nb_samples` as a hard per-call limit, and the
+                        // wrapper only refills it while the frame is empty, so a
+                        // reused frame stays stuck at the sample count of the
+                        // first write. That silently truncated the stream on
+                        // FFmpeg 6.x (41031 of 48000 samples for the 5.1
+                        // fixture) while newer FFmpeg tolerates it. The capacity
+                        // is the expected output, rounded up, plus 64 samples of
+                        // slack; anything that does not fit now stays buffered
+                        // inside swr and comes out in the tail drain below.
+                        let cap = (resample_src.samples() * SAMPLE_RATE as usize)
+                            .div_ceil(in_rate as usize)
+                            + 64;
+                        let mut resampled =
+                            ffmpeg::frame::Audio::new(out_format, cap, out_layout_mask);
+                        resampler
+                            .run(resample_src, &mut resampled)
+                            .context("resampler.run")?;
                         append_f32_mono(&mut samples, &resampled);
                     }
                     Err(e) if is_again(&e) => break,
@@ -217,18 +234,36 @@ pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<(Vec<f32>, u16, u3
     }
     drain_frames!();
 
-    // Drain the resampler tail (samples buffered inside swr).
+    // Drain the resampler tail with the canonical swr_convert(s, out, cap,
+    // NULL, 0) loop, the same refresh the ffmpeg CLI uses. The wrapper's
+    // `flush()` routes through `swr_convert_frame(NULL)`, which never handed
+    // back the buffered samples on FFmpeg 6.x, and its `delay()` probe counts
+    // whole seconds, hiding sub-second latencies. Without this drain the
+    // filter priming (about 16 output samples at 48 to 16 kHz) is lost.
+    // Verified against FFmpeg 6.1 and 8.1: totals match the CLI's exactly.
+    const DRAIN_CAP: libc::c_int = SAMPLE_RATE as libc::c_int; // 1 s of output; the loop covers more
+    let mut tail = ffmpeg::frame::Audio::new(out_format, DRAIN_CAP as usize, out_layout_mask);
+    let tail_ptr: *mut u8 = tail.data(0).as_ptr() as *mut u8;
+    let mut tail_ptrs = [tail_ptr];
     loop {
-        match resampler.flush(&mut resampled) {
-            Ok(Some(_delay)) => {
-                if resampled.samples() == 0 {
-                    break;
-                }
-                append_f32_mono(&mut samples, &resampled);
-            }
-            Ok(None) => break,
-            Err(e) => return Err(anyhow::anyhow!(e)).context("resampler.flush"),
+        let n = unsafe {
+            ffmpeg::ffi::swr_convert(
+                resampler.as_mut_ptr(),
+                tail_ptrs.as_mut_ptr(),
+                DRAIN_CAP,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if n < 0 {
+            return Err(anyhow::anyhow!(ffmpeg::Error::from(n)))
+                .context("drain the resampler tail");
         }
+        if n == 0 {
+            break;
+        }
+        tail.set_samples(n as usize);
+        append_f32_mono(&mut samples, &tail);
     }
 
     Ok((samples, in_channels, in_rate))
