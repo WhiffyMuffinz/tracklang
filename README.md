@@ -10,6 +10,28 @@ The model must be a multilingual ggml file, not a `*.en` model. `TRACKLANG_MODEL
 can supply it instead of `-m`. To select tracks, use `--track a:0`, `s:1`, or
 `name:TEXT`. Run with `--help` for all options.
 
+## Sampling and silence handling
+
+Chunks are planned across the middle of each track: `--skip-edge-percent`
+(default 20, max 45) skips that percent of the duration at each end so
+intros and credits get less vote weight. v0.1.0 sampled the full duration;
+the edge skip is now the default, so offsets differ from older runs.
+`--chunk-seconds` (default 30, range
+5..60) sets the chunk length. Before inference, each chunk's mean volume is
+measured; chunks below `--silence-db` (default -55 dB, range -200..0) are
+skipped and excluded from the vote. Pass -200 to skip only digital silence.
+
+The JSON report carries the per-chunk `volume_db`, whether a chunk was
+skipped, and per-track `chunks_skipped` counts.
+
+Volume is mean RMS in dB of the mono downmix, `10 * log10(mean(sample^2))`
+with samples in [-1, 1]. The downmix weights per channel count are pinned to
+the coefficients the ffmpeg CLI applies for `-ac 1` (measured with
+constant-channel probes against ffmpeg 8.1, stored in `core/src/downmix.rs`),
+so a chunk's `volume_db` equals what `ffmpeg -af volumedetect` reports for
+the same window, on standard layouts (mono, stereo, quad, 5.0, 5.1, 7.1).
+Other channel counts use a flat average.
+
 
 ## Build requirements
 

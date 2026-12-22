@@ -17,10 +17,24 @@ pub struct Cli {
     #[arg(short = 'm', long = "model", env = "TRACKLANG_MODEL")]
     pub model: PathBuf,
 
-    /// Max chunks per track, evenly spaced across the whole track. `c` is a max; if a
-    /// track is too short, as many 30 s chunks as fit (and the chunks fill the track).
+    /// Max chunks per track, evenly spaced across the planned region. `c` is a max; if a
+    /// track is too short, as many chunks as fit (and the chunks fill the region).
     #[arg(short = 'c', long = "max-chunks", default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..))]
     pub max_chunks: u64,
+
+    /// Length of each detection chunk in seconds. Whisper reads ~30 s anyway.
+    #[arg(long = "chunk-seconds", default_value_t = 30.0, value_parser = parse_chunk_seconds)]
+    pub chunk_seconds: f64,
+
+    /// Percent of the track duration skipped at each end when planning chunks,
+    /// to avoid intros/credits. Parity with whisper-langdet.js.
+    #[arg(long = "skip-edge-percent", default_value_t = 20.0, value_parser = parse_skip_edge_percent)]
+    pub skip_edge_percent: f64,
+
+    /// Chunks whose mean volume (dB, volumedetect-equivalent RMS) is below this
+    /// are skipped as silent before voting. Pass -200 to skip only digital silence.
+    #[arg(long = "silence-db", default_value_t = -55.0, value_parser = parse_silence_db)]
+    pub silence_db: f64,
 
     /// Concurrent decoder threads. Caps the decode pool size; per-decoder thread_count is forced to 1.
     #[arg(short = 'j', long = "jobs", default_value_t = num_cpus(), value_parser = clap::value_parser!(u64).range(1..))]
@@ -77,6 +91,40 @@ fn num_cpus() -> u64 {
     std::thread::available_parallelism()
         .map(|n| n.get() as u64)
         .unwrap_or(1)
+}
+
+/// Error type for clap value-parser functions (must implement `std::error::Error`).
+#[derive(Debug)]
+struct RangeError(String);
+
+impl std::fmt::Display for RangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for RangeError {}
+
+fn range_check(s: &str, min: f64, max: f64, name: &str) -> Result<f64, RangeError> {
+    let v: f64 = s
+        .parse()
+        .map_err(|_| RangeError(format!("'{s}' is not a number")))?;
+    if !(min..=max).contains(&v) {
+        return Err(RangeError(format!("{name}: {v} is outside {min}..={max}")));
+    }
+    Ok(v)
+}
+
+fn parse_chunk_seconds(s: &str) -> Result<f64, RangeError> {
+    range_check(s, 5.0, 60.0, "--chunk-seconds")
+}
+
+fn parse_skip_edge_percent(s: &str) -> Result<f64, RangeError> {
+    range_check(s, 0.0, 45.0, "--skip-edge-percent")
+}
+
+fn parse_silence_db(s: &str) -> Result<f64, RangeError> {
+    range_check(s, -200.0, 0.0, "--silence-db")
 }
 
 /// Parse `--track` selections into core selectors. Unknown -> dropped later by core::select_tracks.

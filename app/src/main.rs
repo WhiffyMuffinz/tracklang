@@ -10,7 +10,6 @@ use std::process::ExitCode;
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use tracklang_core::chunk::CHUNK_SECONDS;
 use tracklang_core::output::{Report, render_human, render_json};
 use tracklang_core::sample::SAMPLE_RATE;
 use tracklang_core::track::{TrackSelector, select_tracks};
@@ -66,16 +65,24 @@ fn real_main() -> Result<()> {
 
     if !cli.quiet {
         eprintln!(
-            "tracklang: {} track(s) selected, -c {} -j {} jobs-inference {} threads {} chunk={}s sr={}",
+            "tracklang: {} track(s) selected, -c {} -j {} jobs-inference {} threads {} chunk={:.1}s sr={} edge={:.1}% silence={:.1}dB",
             selected.len(),
             cli.max_chunks,
             jobs,
             jobs_inference,
             threads,
-            CHUNK_SECONDS,
-            SAMPLE_RATE
+            cli.chunk_seconds,
+            SAMPLE_RATE,
+            cli.skip_edge_percent,
+            cli.silence_db
         );
     }
+
+    let sampling = pipeline::Sampling {
+        chunk_seconds: cli.chunk_seconds,
+        skip_edge_percent: cli.skip_edge_percent,
+        silence_db: cli.silence_db,
+    };
 
     let tracks = pipeline::run(
         &input,
@@ -86,6 +93,7 @@ fn real_main() -> Result<()> {
         jobs_inference,
         threads,
         cli.min_confidence,
+        sampling,
     )?;
 
     let report = Report {
@@ -93,7 +101,7 @@ fn real_main() -> Result<()> {
         model: model_str,
         multilingual,
         sample_rate: SAMPLE_RATE,
-        chunk_seconds: CHUNK_SECONDS,
+        chunk_seconds: cli.chunk_seconds,
         max_chunks: cli.max_chunks as usize,
         jobs,
         tracks,
