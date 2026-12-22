@@ -1,20 +1,16 @@
 //! tracklang CLI.
 
-mod cli;
-mod detect;
-mod media;
-mod pipeline;
-
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
 use clap::Parser;
+use tracklang::cli::Cli;
+use tracklang::cli::Format;
+use tracklang::{cli, detect, media, pipeline};
 use tracklang_core::output::{Report, render_human, render_json};
 use tracklang_core::sample::SAMPLE_RATE;
 use tracklang_core::track::{TrackSelector, select_tracks};
-
-use cli::{Cli, Format};
 
 fn main() -> ExitCode {
     match real_main() {
