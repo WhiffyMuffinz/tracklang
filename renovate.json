@@ -1,6 +1,42 @@
+
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+
+  "minimumReleaseAge": "14 days",
+  "internalChecksFilter": "strict",
+
+  "packageRules": [
+    {
+      "description": "Automatically merge low-risk Rust patch updates.",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "description": "Keep native media and inference dependencies under manual review.",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "whisper-rs",
+        "ffmpeg-the-third"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Keep GitHub Actions updates under manual review.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "automerge": false
+    }
   ]
 }
