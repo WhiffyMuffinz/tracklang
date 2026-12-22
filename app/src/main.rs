@@ -5,12 +5,12 @@ use std::process::ExitCode;
 
 use anyhow::{Result, bail};
 use clap::Parser;
+use tracklang::cli;
 use tracklang::cli::Cli;
 use tracklang::cli::Format;
-use tracklang::{cli, detect, media, pipeline};
+use tracklang::{detect, media, pipeline};
 use tracklang_core::output::{Report, render_human, render_json};
 use tracklang_core::sample::SAMPLE_RATE;
-use tracklang_core::track::{TrackSelector, select_tracks};
 
 fn main() -> ExitCode {
     match real_main() {
@@ -33,8 +33,8 @@ fn real_main() -> Result<()> {
         bail!("no audio tracks found in {}", input.display());
     }
 
-    let selectors = cli::parse_track_selectors(&cli.track);
-    let selected = select_tracks_by_selectors(&all_tracks, &selectors);
+    let selectors = cli::parse_track_selectors(&cli.track)?;
+    let selected = cli::select_tracks_by_selectors(&all_tracks, &selectors);
     if selected.is_empty() {
         bail!("no audio tracks match the requested --track selection");
     }
@@ -52,11 +52,7 @@ fn real_main() -> Result<()> {
 
     let jobs = cli.jobs as usize;
     // inference concurrency: default to the decode job count when the user doesn't set it.
-    let jobs_inference = cli
-        .jobs_inference
-        .map(|n| n as usize)
-        .unwrap_or(jobs)
-        .max(1);
+    let jobs_inference = cli::resolve_jobs_inference(jobs, cli.jobs_inference);
     let threads = cli.threads as usize;
 
     if !cli.quiet {
@@ -109,24 +105,4 @@ fn real_main() -> Result<()> {
     }
 
     Ok(())
-}
-
-fn select_tracks_by_selectors(
-    all: &[tracklang_core::track::TrackMeta],
-    selectors: &[TrackSelector],
-) -> Vec<tracklang_core::track::TrackMeta> {
-    if selectors.is_empty() || selectors.iter().any(|s| matches!(s, TrackSelector::All)) {
-        return all.to_vec();
-    }
-    let mut chosen_indices = std::collections::BTreeSet::new();
-    for sel in selectors {
-        for idx in select_tracks(all, sel) {
-            chosen_indices.insert(idx);
-        }
-    }
-    // map audio_index -> track, preserve original order
-    all.iter()
-        .filter(|t| chosen_indices.contains(&t.audio_index))
-        .cloned()
-        .collect()
 }
