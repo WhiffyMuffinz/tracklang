@@ -271,7 +271,7 @@ fn inference_failure_is_first_class_not_fatal() {
     impl ChunkDetector for HalfFailingDetector {
         fn detect(&mut self, _samples: &[f32], _threads: usize) -> Result<(String, f32)> {
             let n = self.calls.fetch_add(1, Ordering::SeqCst);
-            if n % 2 == 0 {
+            if n.is_multiple_of(2) {
                 Err(anyhow!("fake whisper failure"))
             } else {
                 Ok(("es".to_string(), 0.8))
