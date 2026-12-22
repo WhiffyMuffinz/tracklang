@@ -267,6 +267,12 @@ fn mix_to_mono(
         weights.len()
     );
 
+    // A frame that still owns a buffer keeps it on av_frame_get_buffer: the
+    // old allocation is NOT resized. Unref first so the geometry set below
+    // (which changes with the decoded frame size) gets a matching buffer.
+    // Without this, a shrinking frame leaves an oversized buffer (harmless)
+    // but a growing frame writes past the old allocation (heap corruption).
+    unsafe { ffmpeg::ffi::av_frame_unref(dest.as_mut_ptr()) };
     dest.set_ch_layout(ffmpeg::ChannelLayout::MONO.to_owned());
     dest.set_format(ffmpeg::format::Sample::F32(
         ffmpeg::format::sample::Type::Packed,
@@ -275,6 +281,11 @@ fn mix_to_mono(
     dest.set_samples(n);
     let r = unsafe { ffmpeg::ffi::av_frame_get_buffer(dest.as_mut_ptr(), 0) };
     anyhow::ensure!(r >= 0, "allocating the mono staging frame failed ({r})");
+    anyhow::ensure!(
+        dest.data(0).len() >= n * std::mem::size_of::<f32>(),
+        "mono staging frame too small: {} bytes for {n} samples",
+        dest.data(0).len()
+    );
 
     scratch.clear();
     scratch.resize(src_channels * n, 0.0);
