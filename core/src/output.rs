@@ -9,9 +9,15 @@ pub struct ChunkResult {
     pub index: usize,
     pub start_seconds: f64,
     pub length_seconds: f64,
+    /// Mean volume of the chunk in dB (RMS, volumedetect-equivalent).
+    /// `None` when no samples were available (decode or seek failure);
+    /// `-inf` for digital silence.
+    pub volume_db: Option<f64>,
     pub language: Option<String>,
     pub confidence: Option<f32>,
     pub counted: bool,
+    /// Set when detection was intentionally skipped, e.g. `"silent (-72.3 dB)"`.
+    pub skipped: Option<String>,
     pub error: Option<String>,
 }
 
@@ -21,6 +27,7 @@ pub struct TrackResult {
     pub meta: TrackMeta,
     pub duration_seconds: Option<f64>,
     pub chunks_analyzed: usize,
+    pub chunks_skipped: usize,
     pub chunks_failed: usize,
     pub language: Option<String>,
     pub track_confidence: Option<f32>,
@@ -95,13 +102,25 @@ pub fn render_human(report: &Report) -> String {
         }
         out.push_str("  chunks:\n");
         for c in &t.chunks {
+            let status = if let Some(reason) = &c.skipped {
+                format!("skipped ({reason})")
+            } else if let Some(e) = &c.error {
+                format!("error: {e}")
+            } else {
+                format!("{}  conf={}", lang_str(&c.language), conf_str(c.confidence))
+            };
+            let vol = match c.volume_db {
+                Some(v) if v.is_finite() => format!("  {:.1}dB", v),
+                Some(_) => "  -infdB".to_string(),
+                None => String::new(),
+            };
             out.push_str(&format!(
-                "    [{}]  {:.1}-{:.1}s  {}  {}\n",
+                "    [{}]  {:.1}-{:.1}s  {}{}\n",
                 c.index,
                 c.start_seconds,
                 c.start_seconds + c.length_seconds,
-                lang_str(&c.language),
-                conf_str(c.confidence)
+                status,
+                vol
             ));
         }
     }
@@ -145,6 +164,7 @@ mod tests {
             },
             duration_seconds: Some(120.0),
             chunks_analyzed: 4,
+            chunks_skipped: 1,
             chunks_failed: 0,
             language: Some("en".into()),
             track_confidence: Some(0.9),
@@ -156,18 +176,22 @@ mod tests {
                     index: 0,
                     start_seconds: 0.0,
                     length_seconds: 30.0,
+                    volume_db: Some(-23.4),
                     language: Some("en".into()),
                     confidence: Some(0.95),
                     counted: true,
+                    skipped: None,
                     error: None,
                 },
                 ChunkResult {
                     index: 1,
                     start_seconds: 30.0,
                     length_seconds: 30.0,
-                    language: Some("es".into()),
-                    confidence: Some(0.03),
-                    counted: true,
+                    volume_db: Some(-72.3),
+                    language: None,
+                    confidence: None,
+                    counted: false,
+                    skipped: Some("silent (-72.3 dB)".into()),
                     error: None,
                 },
             ],
@@ -230,6 +254,27 @@ mod tests {
         r.tracks[0].language = None;
         let h = render_human(&r);
         assert!(h.contains("language: unknown"));
+    }
+
+    #[test]
+    fn human_shows_skipped_chunk_with_volume() {
+        let h = render_human(&report());
+        assert!(h.contains("skipped (silent (-72.3 dB))"));
+        assert!(h.contains("-23.4dB"));
+    }
+
+    #[test]
+    fn json_keeps_volume_and_skip() {
+        let r = report();
+        let json = render_json(&r, false);
+        let back: Report = serde_json::from_str(&json).expect("parse");
+        assert_eq!(back.tracks[0].chunks_skipped, 1);
+        let c0 = &back.tracks[0].chunks[0];
+        assert!((c0.volume_db.unwrap() - (-23.4)).abs() < 1e-6);
+        assert_eq!(
+            back.tracks[0].chunks[1].skipped.as_deref(),
+            Some("silent (-72.3 dB)")
+        );
     }
 
     proptest! {

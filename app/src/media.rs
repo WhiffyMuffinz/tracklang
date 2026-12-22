@@ -128,14 +128,42 @@ pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<(Vec<f32>, u16, u3
     let out_layout = ffmpeg::ChannelLayout::MONO.to_owned();
     let out_rate = SAMPLE_RATE;
 
+    // For simple integer/float decoder outputs, mix channels here with the
+    // ffmpeg-CLI-equivalent weights and resample mono to 16 kHz. That keeps the
+    // mix independent of libswresample's default rematrix, which differs from
+    // what the ffmpeg CLI applies for `-ac 1` (and what whisper-langdet.js
+    // measured through). Formats we can't read safely fall back to letting
+    // swresample downmix as before.
+    let manual_downmix = matches!(
+        in_format,
+        ffmpeg::format::Sample::I16(_)
+            | ffmpeg::format::Sample::I32(_)
+            | ffmpeg::format::Sample::F32(_)
+    );
+    let weights = tracklang_core::downmix::downmix_weights(in_channels as usize);
+
+    let (res_in_format, res_in_layout) = if manual_downmix {
+        (out_format, out_layout.clone())
+    } else {
+        (in_format, in_layout)
+    };
     let mut resampler = ffmpeg::software::resampling::Context::get2(
-        in_format, in_layout, in_rate, out_format, out_layout, out_rate,
+        res_in_format,
+        res_in_layout,
+        in_rate,
+        out_format,
+        out_layout,
+        out_rate,
     )
     .context("create resampler")?;
 
     let mut samples: Vec<f32> = Vec::new();
     // `Audio` derefs to `Frame`, so the same buffer works for `receive_frame` and `run`.
     let mut decoded = ffmpeg::frame::Audio::empty();
+    // Staging frame for the manual downmix: one mono float plane per decoded frame.
+    let mut mono = ffmpeg::frame::Audio::empty();
+    // Per-channel float scratch, reused across frames (ch * samples floats).
+    let mut scratch: Vec<f32> = Vec::new();
     let mut resampled = ffmpeg::frame::Audio::empty();
 
     macro_rules! drain_frames {
@@ -143,9 +171,17 @@ pub fn decode_track(input: &Path, meta: &TrackMeta) -> Result<(Vec<f32>, u16, u3
             loop {
                 match decoder.receive_frame(&mut decoded) {
                     Ok(()) => {
-                        resampler
-                            .run(&decoded, &mut resampled)
-                            .context("resampler.run")?;
+                        if manual_downmix {
+                            mix_to_mono(&mut mono, &decoded, &weights, &mut scratch)
+                                .context("downmix frame")?;
+                            resampler
+                                .run(&mono, &mut resampled)
+                                .context("resampler.run")?;
+                        } else {
+                            resampler
+                                .run(&decoded, &mut resampled)
+                                .context("resampler.run")?;
+                        }
                         append_f32_mono(&mut samples, &resampled);
                     }
                     Err(e) if is_again(&e) => break,
@@ -208,4 +244,118 @@ fn append_f32_mono(out: &mut Vec<f32>, frame: &ffmpeg::frame::Audio) {
     let mut floats = f32le_bytes_to_f32(data);
     floats.truncate(nb);
     out.extend_from_slice(&floats);
+}
+
+/// Mix one decoded multi-channel frame into `dest` (a stereo-free mono F32
+/// frame whose geometry is set here), using `weights` per channel, matching
+/// the ffmpeg CLI's `-ac 1` coefficients (see `tracklang_core::downmix`).
+///
+/// `scratch` holds `weights.len() * samples` floats (per-channel float views of
+/// the source) and is reused across frames. Zero-weight channels (e.g. LFE)
+/// are skipped.
+fn mix_to_mono(
+    dest: &mut ffmpeg::frame::Audio,
+    src: &ffmpeg::frame::Audio,
+    weights: &[f64],
+    scratch: &mut Vec<f32>,
+) -> Result<()> {
+    let n = src.samples();
+    let src_channels = src.ch_layout().channels() as usize;
+    anyhow::ensure!(
+        src_channels == weights.len(),
+        "frame has {src_channels} channels but the downmix weights cover {}",
+        weights.len()
+    );
+
+    dest.set_ch_layout(ffmpeg::ChannelLayout::MONO.to_owned());
+    dest.set_format(ffmpeg::format::Sample::F32(
+        ffmpeg::format::sample::Type::Packed,
+    ));
+    dest.set_rate(src.rate());
+    dest.set_samples(n);
+    let r = unsafe { ffmpeg::ffi::av_frame_get_buffer(dest.as_mut_ptr(), 0) };
+    anyhow::ensure!(r >= 0, "allocating the mono staging frame failed ({r})");
+
+    scratch.clear();
+    scratch.resize(src_channels * n, 0.0);
+    for c in 0..src_channels {
+        fill_channel_f32(src, c, &mut scratch[c * n..(c + 1) * n])?;
+    }
+
+    let dst =
+        unsafe { std::slice::from_raw_parts_mut(dest.data_mut(0).as_mut_ptr() as *mut f32, n) };
+    for s in 0..n {
+        let mut acc = 0.0f32;
+        for (c, w) in weights.iter().enumerate() {
+            if *w != 0.0 {
+                acc += (*w as f32) * scratch[c * n + s];
+            }
+        }
+        dst[s] = acc;
+    }
+    Ok(())
+}
+
+/// Convert source channel `c` of `src` to floats in [-1, 1], written to `out`
+/// (length = frame sample count). Supports the s16/s32/f32 formats that
+/// `decode_track` routes here; anything else panics at the plane-type check.
+fn fill_channel_f32(src: &ffmpeg::frame::Audio, c: usize, out: &mut [f32]) -> Result<()> {
+    let fmt = src.format();
+    let n = out.len();
+    if src.is_planar() {
+        match fmt {
+            ffmpeg::format::Sample::I16(_) => {
+                let plane = src.plane::<i16>(c);
+                for (o, x) in out.iter_mut().zip(plane) {
+                    *o = *x as f32 / 32768.0;
+                }
+            }
+            ffmpeg::format::Sample::I32(_) => {
+                let plane = src.plane::<i32>(c);
+                for (o, x) in out.iter_mut().zip(plane) {
+                    *o = *x as f32 / 2147483648.0;
+                }
+            }
+            ffmpeg::format::Sample::F32(_) => {
+                let plane = src.plane::<f32>(c);
+                out.copy_from_slice(&plane[..n]);
+            }
+            other => anyhow::bail!("unsupported planar sample format {}", other.name()),
+        }
+    } else {
+        match fmt {
+            ffmpeg::format::Sample::I16(_) => {
+                let bytes = src.data(0);
+                let whole = unsafe {
+                    std::slice::from_raw_parts(bytes.as_ptr() as *const i16, bytes.len() / 2)
+                };
+                let ch = src.ch_layout().channels() as usize;
+                for i in 0..n {
+                    out[i] = whole[i * ch + c] as f32 / 32768.0;
+                }
+            }
+            ffmpeg::format::Sample::I32(_) => {
+                let bytes = src.data(0);
+                let whole = unsafe {
+                    std::slice::from_raw_parts(bytes.as_ptr() as *const i32, bytes.len() / 4)
+                };
+                let ch = src.ch_layout().channels() as usize;
+                for i in 0..n {
+                    out[i] = whole[i * ch + c] as f32 / 2147483648.0;
+                }
+            }
+            ffmpeg::format::Sample::F32(_) => {
+                let bytes = src.data(0);
+                let whole = unsafe {
+                    std::slice::from_raw_parts(bytes.as_ptr() as *const f32, bytes.len() / 4)
+                };
+                let ch = src.ch_layout().channels() as usize;
+                for i in 0..n {
+                    out[i] = whole[i * ch + c];
+                }
+            }
+            other => anyhow::bail!("unsupported packed sample format {}", other.name()),
+        }
+    }
+    Ok(())
 }

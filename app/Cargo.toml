@@ -1,6 +1,6 @@
 [package]
 name = "tracklang"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 license.workspace = true
 
@@ -13,8 +13,10 @@ tracklang-core = { path = "../core" }
 
 whisper-rs = "0.16"
 
-ffmpeg-the-third = "6"
-ffmpeg-sys-the-third = "6"
+# Only the libraries tracklang decodes and resamples with. avdevice/avfilter/
+# swscale stay off so the binary only needs libavformat/libavcodec/libavutil/
+# libswresample at runtime.
+ffmpeg-the-third = { version = "6", default-features = false, features = ["format", "software-resampling"] }
 
 clap = { version = "4", features = ["derive", "env"] }
 anyhow = "1"
@@ -29,4 +31,4 @@ default = []
 vulkan = ["whisper-rs/vulkan"]
 # Stretch: compile FFmpeg from source and statically link it; no system libav* or external ffmpeg needed.
 # Requires a C toolchain, network to fetch FFmpeg source (or FFMPEG_DIR / FFMPEG_GIT_URL), and license flags.
-ffmpeg-static = ["ffmpeg-sys-the-third/build", "ffmpeg-sys-the-third/static"]
+ffmpeg-static = ["ffmpeg-the-third/build"]
