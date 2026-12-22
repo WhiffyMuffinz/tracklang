@@ -12,6 +12,18 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Native FFmpeg version matrix. tracklang compiles and links against the
+# runner's system libav* libraries (no vendored FFmpeg by default), so which
+# native FFmpeg a green run actually tested depends on the runner image:
+#
+# | Native FFmpeg | Where exercised                    | Purpose                       |
+# | ------------- | ---------------------------------- | ----------------------------- |
+# | 6.x (noble)   | all compile/test jobs here         | older supported behavior      |
+# | 8.x           | local dev gates (maintainer hosts) | newer supported behavior      |
+#
+# The native-ffmpeg-versions step below records the exact libav* versions
+# each job linked in its run summary, so a runner re-image or an apt update
+# that moves the generation under test shows up instead of being absorbed.
 jobs:
   lint:
     name: Lint
@@ -22,6 +34,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev
+      - uses: ./.github/actions/native-ffmpeg-versions
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
@@ -42,6 +55,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev
+      - uses: ./.github/actions/native-ffmpeg-versions
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
@@ -90,6 +104,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev
+      - uses: ./.github/actions/native-ffmpeg-versions
       - name: Install Rust 1.88
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
@@ -117,6 +132,7 @@ jobs:
           # glslc (not glslang-tools) provides the shader compiler ggml-vulkan's
           # FindVulkan check requires; glslang-tools only ships glslangValidator.
           sudo apt-get install -y build-essential cmake pkg-config libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev libvulkan-dev glslang-tools glslc
+      - uses: ./.github/actions/native-ffmpeg-versions
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:

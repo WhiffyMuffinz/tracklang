@@ -36,6 +36,7 @@ jobs:
           # glslc ships the shader compiler ggml-vulkan needs; glslang-tools
           # alone does not provide it on ubuntu-latest.
           sudo apt-get install -y build-essential cmake pkg-config libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev libvulkan-dev glslang-tools glslc mesa-vulkan-drivers vulkan-tools jq
+      - uses: ./.github/actions/native-ffmpeg-versions
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
