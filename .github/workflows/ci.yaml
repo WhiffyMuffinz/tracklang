@@ -22,6 +22,18 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Native FFmpeg version matrix. tracklang compiles and links against the
+# runner's system libav* libraries (no vendored FFmpeg by default), so which
+# native FFmpeg a green run actually tested depends on the runner image:
+#
+# | Native FFmpeg | Where exercised                    | Purpose                       |
+# | ------------- | ---------------------------------- | ----------------------------- |
+# | 6.x (noble)   | all compile/test jobs here         | older supported behavior      |
+# | 8.x           | local dev gates (maintainer hosts) | newer supported behavior      |
+#
+# The native-ffmpeg-versions step below records the exact libav* versions
+# each job linked in its run summary, so a runner re-image or an apt update
+# that moves the generation under test shows up instead of being absorbed.
 jobs:
   lint:
     name: Lint
@@ -32,6 +44,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev
+      - uses: ./.github/actions/native-ffmpeg-versions
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
@@ -52,6 +65,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev
+      - uses: ./.github/actions/native-ffmpeg-versions
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
@@ -59,6 +73,86 @@ jobs:
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Tests
         run: cargo test --workspace --locked
+
+  # Blocking security gate. cargo audit fails on any unacknowledged advisory
+  # in the committed lockfile. As of this writing the dependency tree has no
+  # outstanding vulnerabilities and no ignore is needed; if a future advisory
+  # has no fix, add it explicitly with `--ignore <ID>` plus a comment naming
+  # the reason and a tracking issue, never blanket-quiet the audit.
+  #
+  # Runs cargo audit directly instead of rustsec/audit-check: that action was
+  # archived end-of-life on 2026-12-14 and its README points elsewhere.
+  audit:
+    name: Security audit
+    runs-on: actions-runners-tracklang
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          # cargo install needs a working linker; the self-hosted runner has
+          # no libc startup files by default.
+          sudo apt-get install -y build-essential
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: cargo audit
+        run: cargo audit
+
+  # MSRV guard: the workspace declares rust-version = "1.88"; build and test
+  # on exactly that toolchain so an accidental dependency on newer std APIs
+  # fails here instead of in a user's build.
+  msrv:
+    name: MSRV 1.88
+    runs-on: actions-runners-tracklang
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev
+      - uses: ./.github/actions/native-ffmpeg-versions
+      - name: Install Rust 1.88
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.88.0
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - name: Check MSRV build
+        run: cargo build --workspace --locked
+      - name: Check MSRV tests compile and pass
+        run: cargo test --workspace --locked
+
+  # Compile/build validation of the Vulkan feature, mirroring the lint job's
+  # shape. Runtime inference against a real Vulkan device is covered by the
+  # nightly lavapipe E2E; this job only proves the feature flag combination
+  # builds with the system Vulkan loader and shader compiler available.
+  vulkan:
+    name: Vulkan build
+    runs-on: actions-runners-tracklang
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          # glslc (not glslang-tools) provides the shader compiler ggml-vulkan's
+          # FindVulkan check requires; glslang-tools only ships glslangValidator.
+          sudo apt-get install -y build-essential cmake pkg-config libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libclang-dev libvulkan-dev glslang-tools glslc
+      - uses: ./.github/actions/native-ffmpeg-versions
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build with vulkan feature
+        run: cargo build --workspace --locked --features vulkan
+      - name: Clippy with vulkan feature
+        run: cargo clippy --workspace --all-targets --locked --features vulkan -- -D warnings
 
   # Turns a version bump merged to main into a tag. Bumping stays a normal
   # commit; this job only creates the tag when the version has none yet, so

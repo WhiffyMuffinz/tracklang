@@ -1,0 +1,26 @@
+name: native-ffmpeg-versions
+description: >
+  Report the exact system libav* versions a job links against, in the job log
+  and the run summary. tracklang builds against the runner's native FFmpeg
+  rather than a vendored one, so this makes a runner re-image or a dependency
+  update that silently changes the FFmpeg generation under test visible
+  instead of quietly shifting what CI covers.
+runs:
+  using: composite
+  steps:
+    - name: Report native FFmpeg versions
+      shell: bash
+      run: |
+        set -euo pipefail
+        {
+          echo "### Native FFmpeg libraries"
+          echo
+          echo "pkg-config reports shared-library API versions, not FFmpeg release"
+          echo "numbers (libavcodec 60.x is FFmpeg 6.1, 61.x is 7.x, 62.x is 8.x)."
+          echo
+          echo "| library | version |"
+          echo "| --- | --- |"
+          for lib in libavcodec libavformat libavutil libswresample; do
+            printf '| %s | %s |\n' "$lib" "$(pkg-config --modversion "$lib")"
+          done
+        } | tee -a "$GITHUB_STEP_SUMMARY"

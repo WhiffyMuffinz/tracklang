@@ -35,7 +35,8 @@ Other channel counts use a flat average.
 
 ## Build requirements
 
-- Rust 1.85 or newer (the workspace uses edition 2024).
+- Rust 1.88 or newer (the workspace uses edition 2024; `rust-version` is set
+  in the workspace manifest and CI builds the minimum version).
 - A C/C++ toolchain and libclang for bindgen. whisper-rs compiles its bundled whisper.cpp
   from source.
 - FFmpeg 5.1 or newer development libraries (libavcodec, libavformat, libavutil,

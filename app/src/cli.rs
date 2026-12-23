@@ -127,29 +127,87 @@ fn parse_silence_db(s: &str) -> Result<f64, RangeError> {
     range_check(s, -200.0, 0.0, "--silence-db")
 }
 
-/// Parse `--track` selections into core selectors. Unknown -> dropped later by core::select_tracks.
-pub fn parse_track_selectors(raw: &[String]) -> Vec<tracklang_core::track::TrackSelector> {
+/// Parse `--track` selections into core selectors. An absent (empty) input means
+/// all tracks; that is the ONLY place "nothing was passed" becomes `All`.
+/// Everything else must parse or this is an error: typos like `gibberish`,
+/// `a:abc`, or `name:` are rejected instead of silently selecting everything.
+pub fn parse_track_selectors(
+    raw: &[String],
+) -> anyhow::Result<Vec<tracklang_core::track::TrackSelector>> {
     use tracklang_core::track::TrackSelector;
+
     if raw.is_empty() {
-        return vec![TrackSelector::All];
+        return Ok(vec![TrackSelector::All]);
     }
-    raw.iter()
-        .filter_map(|s| {
-            let s = s.trim();
-            if s.eq_ignore_ascii_case("all") {
-                return Some(TrackSelector::All);
-            }
-            if let Some(rest) = s.strip_prefix("a:").or_else(|| s.strip_prefix("audio:")) {
-                return rest.parse::<usize>().ok().map(TrackSelector::Audio);
-            }
-            if let Some(rest) = s.strip_prefix("s:").or_else(|| s.strip_prefix("stream:")) {
-                return rest.parse::<usize>().ok().map(TrackSelector::Stream);
-            }
-            if let Some(rest) = s.strip_prefix("name:") {
-                return Some(TrackSelector::Named(rest.to_string()));
-            }
-            // bare integer => audio index
-            s.parse::<usize>().ok().map(TrackSelector::Audio)
-        })
+
+    raw.iter().map(|s| parse_track_selector(s)).collect()
+}
+
+fn parse_track_selector(raw: &str) -> anyhow::Result<tracklang_core::track::TrackSelector> {
+    use anyhow::anyhow;
+    use tracklang_core::track::TrackSelector;
+
+    let s = raw.trim();
+    if s.eq_ignore_ascii_case("all") {
+        return Ok(TrackSelector::All);
+    }
+    if let Some(rest) = s.strip_prefix("a:").or_else(|| s.strip_prefix("audio:")) {
+        return Ok(TrackSelector::Audio(parse_index(rest, raw)?));
+    }
+    if let Some(rest) = s.strip_prefix("s:").or_else(|| s.strip_prefix("stream:")) {
+        return Ok(TrackSelector::Stream(parse_index(rest, raw)?));
+    }
+    if let Some(rest) = s.strip_prefix("name:") {
+        if rest.trim().is_empty() {
+            return Err(anyhow!(
+                "--track {raw:?}: 'name:' needs a name after the colon"
+            ));
+        }
+        return Ok(TrackSelector::Named(rest.trim().to_string()));
+    }
+    // bare integer => audio index
+    if let Ok(i) = s.parse::<usize>() {
+        return Ok(TrackSelector::Audio(i));
+    }
+    Err(anyhow!(
+        "--track {raw:?}: expected 'all', 'a:N'/'audio:N', 's:N'/'stream:N', 'name:TEXT', or a bare audio index"
+    ))
+}
+
+fn parse_index(rest: &str, raw: &str) -> anyhow::Result<usize> {
+    rest.trim().parse::<usize>().map_err(|_| {
+        anyhow::anyhow!("--track {raw:?}: {rest:?} is not a non-negative integer index")
+    })
+}
+
+/// Union of the selector results, deduplicated, in original track order.
+/// An empty selector list selects nothing; omission is handled by
+/// [`parse_track_selectors`], never here.
+pub fn select_tracks_by_selectors(
+    all: &[tracklang_core::track::TrackMeta],
+    selectors: &[tracklang_core::track::TrackSelector],
+) -> Vec<tracklang_core::track::TrackMeta> {
+    use tracklang_core::track::select_tracks;
+
+    if selectors.is_empty() {
+        return Vec::new();
+    }
+
+    let mut chosen_indices = std::collections::BTreeSet::new();
+    for sel in selectors {
+        for idx in select_tracks(all, sel) {
+            chosen_indices.insert(idx);
+        }
+    }
+    // map audio_index -> track, preserve original order
+    all.iter()
+        .filter(|t| chosen_indices.contains(&t.audio_index))
+        .cloned()
         .collect()
+}
+
+/// Concurrency resolution shared by the CLI and tests: inference workers default
+/// to the decode job count, floored at 1.
+pub fn resolve_jobs_inference(jobs: usize, jobs_inference: Option<u64>) -> usize {
+    jobs_inference.map_or(jobs, |n| n as usize).max(1)
 }
