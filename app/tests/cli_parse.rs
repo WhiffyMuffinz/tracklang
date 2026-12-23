@@ -87,10 +87,13 @@ fn chunk_seconds_range() {
 
 #[test]
 fn silence_db_range() {
-    // Negative boundaries need `--flag=value` syntax: clap treats a bare
-    // `-200` token as flags. That matches the CLI as shipped; the test
-    // asserts its real behavior, not an aspirational one.
+    // The arg allows negative numbers, so spaced negative values parse like
+    // the `=` form; only value parsing (range) can reject them.
     for bad in ["0.1", "-200.1", "-999", "abc"] {
+        assert!(
+            parse(&["tracklang", "i", "-m", "m", "--silence-db", bad]).is_err(),
+            "spaced {bad} should be rejected (range -200..=0)"
+        );
         let spec = format!("--silence-db={bad}");
         assert!(
             parse(&["tracklang", "i", "-m", "m", &spec]).is_err(),
@@ -103,6 +106,12 @@ fn silence_db_range() {
         assert!(
             parse(&["tracklang", "i", "-m", "m", &spec]).is_ok(),
             "{good} should be accepted"
+        );
+        let spaced = ok(&["tracklang", "i", "-m", "m", "--silence-db", good]);
+        assert!(
+            approx_eq(spaced.silence_db, good.parse::<f64>().unwrap()),
+            "spaced {good} should parse to {good}, got {}",
+            spaced.silence_db
         );
     }
     // 0 also works as a bare token, and the default is -55.
