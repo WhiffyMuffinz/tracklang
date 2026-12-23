@@ -32,8 +32,15 @@ pub struct Cli {
     pub skip_edge_percent: f64,
 
     /// Chunks whose mean volume (dB, volumedetect-equivalent RMS) is below this
-    /// are skipped as silent before voting. Pass -200 to skip only digital silence.
-    #[arg(long = "silence-db", default_value_t = -55.0, value_parser = parse_silence_db)]
+    /// are skipped as silent before voting. Pass -200 to skip only digital
+    /// silence. Negative values may be passed as `--silence-db -55` as well as
+    /// `--silence-db=-55`.
+    #[arg(
+        long = "silence-db",
+        default_value_t = -55.0,
+        value_parser = parse_silence_db,
+        allow_negative_numbers = true
+    )]
     pub silence_db: f64,
 
     /// Concurrent decoder threads. Caps the decode pool size; per-decoder thread_count is forced to 1.
