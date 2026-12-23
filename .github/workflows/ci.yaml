@@ -4,6 +4,16 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Bump even when the head commit does not say (chore|fix|build)(deps)
+        type: boolean
+        default: false
+      dry_run:
+        description: Run everything except pushing the bump commit and the tag
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -147,26 +157,188 @@ jobs:
   # Turns a version bump merged to main into a tag. Bumping stays a normal
   # commit; this job only creates the tag when the version has none yet, so
   # merges without a bump (or already-tagged versions) are a no-op.
+  # Turns main into tagged releases. Two ways a tag happens:
+  #
+  # 1. A human merges a commit that changes the crate versions in Cargo.toml;
+  #    this tags v<version> at that merge (the original behavior).
+  # 2. A dependency update merges with a "(chore|fix|build)(deps)" commit
+  #    prefix, which is what Renovate already titles cargo PRs ("chore(deps):
+  #    update rust crate serde_json to v1.0.157"); humans merging dependency
+  #    updates by hand should use the same prefix. The job then patch-bumps
+  #    both crates in lockstep, resyncs Cargo.lock, commits the bump as
+  #    github-actions[bot], and tags that commit. Pushes made with
+  #    GITHUB_TOKEN do not re-trigger workflows, so the bump cannot loop
+  #    this job.
+  #
+  # The two crate versions must stay equal and an existing tag always wins:
+  # the job warns and exits rather than overwrite or guess anything.
+  #
+  # workflow_dispatch rehearses the whole flow: force=true opts into the
+  # bump even without a deps commit. Dry runs (the default) never push, so
+  # they may rehearse from any branch; a real run must fire from main, since
+  # the bump commit's parent has to be main's tip.
   release:
     name: Release tag
     needs: [lint, test]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch'
     runs-on: actions-runners-tracklang
     permissions:
       contents: write
+    # The workflow-level cancel-in-progress: true would kill a release if a
+    # second push lands mid-job, which is exactly how a tag would get lost
+    # between the bump commit and the tag push. Release runs queue instead.
+    concurrency:
+      group: release-tag
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Tag the Cargo.toml version if it is not tagged yet
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - name: Decide what this merge should do
+        id: decide
+        env:
+          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
-          version="$(grep -m1 '^version' app/Cargo.toml | cut -d'"' -f2)"
-          tag="v$version"
-          if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
-            echo "$tag already exists, nothing to do"
-            exit 0
+          # A dispatch's bump commit parent must be main's tip, so a real
+          # dispatch run must come from main; the rebase-pushing step would
+          # otherwise replay the rehearsed branch's whole history onto main.
+          # Dry runs never push anything, so rehearsals may use any ref.
+          if [ "${EVENT_NAME:-}" = "workflow_dispatch" ] \
+            && [ "${GITHUB_REF:-}" != "refs/heads/main" ] \
+            && [ "${DRY_RUN:-}" != "true" ]; then
+            echo "refusing to run: dispatch from $GITHUB_REF would push to main; use dry_run=true to rehearse from another branch, or fire from main for real" >&2
+            exit 1
           fi
+          eligible=false
+          do_bump=false
+          if [ "${FORCE:-}" = "true" ]; then
+            # workflow_dispatch: everything is opt-in, so a rehearsal
+            # without force never tags anything.
+            eligible=true
+            do_bump=true
+            echo "forced by workflow_dispatch; proceeding with a bump"
+          elif [ -z "${HEAD_MESSAGE:-}" ]; then
+            # Not a push event, or no message to inspect; nothing to do.
+            echo "no head commit message; nothing to do"
+          else
+            eligible=true
+            if printf '%s\n' "$HEAD_MESSAGE" | grep -qiE '(chore|fix|build)\(deps\)'; then
+              do_bump=true
+              echo "dependency-update merge detected; will patch-bump and tag"
+            else
+              echo "no deps prefix; will fall back to tagging an untagged crate version"
+            fi
+          fi
+          echo "eligible=$eligible" >> "$GITHUB_OUTPUT"
+          echo "bump=$do_bump" >> "$GITHUB_OUTPUT"
+      - name: Patch-bump, sync the lock, commit, and tag
+        if: steps.decide.outputs.eligible == 'true'
+        env:
+          BUMP: ${{ steps.decide.outputs.bump }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          # Both crates carry one top-level version line; require exactly one
+          # each so the version source of truth is unambiguous.
+          read_version() {
+            local file="$1" count
+            count="$(grep -c '^version = "' "$file")"
+            if [ "$count" -ne 1 ]; then
+              echo "$file: expected exactly one top-level version line, found $count" >&2
+              exit 1
+            fi
+            sed -n 's/^version = "\([^"]*\)"$/\1/p' "$file"
+          }
+          app_version="$(read_version app/Cargo.toml)"
+
+          if [ "${BUMP:-false}" = "true" ]; then
+            # Dependency-update merge: patch-bump both crates in lockstep.
+            core_version="$(read_version core/Cargo.toml)"
+            if [ "$app_version" != "$core_version" ]; then
+              echo "app is $app_version but core is $core_version; the crates must stay in lockstep" >&2
+              exit 1
+            fi
+            if ! printf '%s' "$app_version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "version \"$app_version\" is not plain X.Y.Z; refusing to guess a bump" >&2
+              exit 1
+            fi
+            IFS=. read -r major minor patch <<< "$app_version"
+            next_version="$major.$minor.$((patch + 1))"
+            tag="v$next_version"
+
+            if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+              echo "$tag already exists; leaving versions and tags untouched (reconcile by hand)"
+              exit 0
+            fi
+
+            echo "bumping $app_version -> $next_version in app and core"
+            sed -i "s/^version = \"$app_version\"/version = \"$next_version\"/" app/Cargo.toml core/Cargo.toml
+
+            # Re-lock the workspace members only; dependencies stay pinned.
+            cargo update -w
+
+            # The bump must touch exactly the two manifests and the lockfile,
+            # and the lockfile edits must be version lines only.
+            changed="$(git diff --name-only | sort)"
+            if [ "$changed" != "$(printf 'app/Cargo.toml\nCargo.lock\ncore/Cargo.toml')" ]; then
+              echo "the bump changed unexpected files:" >&2
+              printf '%s\n' "$changed" >&2
+              exit 1
+            fi
+            bad="$(git diff -- Cargo.lock | grep -E '^[+-][^+-]' | grep -vE '^[+-]version = "[0-9]+\.[0-9]+\.[0-9]+"$' || true)"
+            if [ -n "$bad" ]; then
+              echo "Cargo.lock changed beyond member versions:" >&2
+              printf '%s\n' "$bad" >&2
+              exit 1
+            fi
+            cargo metadata --format-version 1 --locked > /dev/null
+          else
+            # Original behavior: tag the crate version as-is if it has no tag.
+            tag="v$app_version"
+            if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+              echo "$tag already exists, nothing to do"
+              exit 0
+            fi
+            echo "tagging the untagged crate version $app_version as $tag"
+          fi
+
+          trigger_subject="$(git log -1 --pretty=%s)"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$tag" -m "$tag"
+          if [ "${BUMP:-false}" = "true" ]; then
+            git add app/Cargo.toml core/Cargo.toml Cargo.lock
+            git commit -m "chore(release): $tag" \
+              -m "Patch bump triggered by the dependency update merged as: $trigger_subject"
+          fi
+
+          if [ "${DRY_RUN:-}" = "true" ]; then
+            echo "dry run: would push $tag; not pushing"
+            if [ "${BUMP:-false}" = "true" ]; then
+              git show --stat --oneline HEAD | head -8
+            fi
+            exit 0
+          fi
+
+          # Rebase onto anything main picked up while this job ran (a conflict
+          # here means two changes touched the same files; fail loudly rather
+          # than push), then push the bump and only after that tag it, so the
+          # tag always points at what main actually contains.
+          git fetch origin main
+          git rebase FETCH_HEAD
+          if [ "${BUMP:-false}" = "true" ]; then
+            git push origin "HEAD:main"
+          fi
+          git tag -a "$tag" -m "$tag" \
+            -m "Tagged by CI; the head commit was: $trigger_subject"
           git push origin "refs/tags/$tag"
           echo "Created and pushed $tag at $(git rev-parse HEAD)"
