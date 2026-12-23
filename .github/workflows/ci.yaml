@@ -288,9 +288,13 @@ jobs:
             cargo update -w
 
             # The bump must touch exactly the two manifests and the lockfile,
-            # and the lockfile edits must be version lines only.
-            changed="$(git diff --name-only | sort)"
-            if [ "$changed" != "$(printf 'app/Cargo.toml\nCargo.lock\ncore/Cargo.toml')" ]; then
+            # and the lockfile edits must be version lines only. Sort both
+            # sides through the same invocation: sort order varies with the
+            # runner's locale (C sorts "Cargo.lock" before "app/...", other
+            # collations do the opposite).
+            changed="$(git diff --name-only | LC_ALL=C sort)"
+            expected="$(printf '%s\n' app/Cargo.toml Cargo.lock core/Cargo.toml | LC_ALL=C sort)"
+            if [ "$changed" != "$expected" ]; then
               echo "the bump changed unexpected files:" >&2
               printf '%s\n' "$changed" >&2
               exit 1
