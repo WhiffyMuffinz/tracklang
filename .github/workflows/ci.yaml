@@ -317,11 +317,17 @@ jobs:
           fi
 
           trigger_subject="$(git log -1 --pretty=%s)"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # The GitHub App identity rides along as per-invocation -c flags on
+          # every command below that commits or tags, never as `git config`.
+          # Config writes persist in the checkout, and this step's dispatch
+          # mode invites rehearsals: one local run would leave the repo
+          # stamped as the bot forever, stamping later human commits with it
+          # too. Flags die with the command they are passed to.
           if [ "${BUMP:-false}" = "true" ]; then
             git add app/Cargo.toml core/Cargo.toml Cargo.lock
-            git commit -m "chore(release): $tag" \
+            git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "chore(release): $tag" \
               -m "Patch bump triggered by the dependency update merged as: $trigger_subject"
           fi
 
@@ -338,11 +344,18 @@ jobs:
           # than push), then push the bump and only after that tag it, so the
           # tag always points at what main actually contains.
           git fetch origin main
-          git rebase FETCH_HEAD
+          # -c identity again: a rebase that must replay the bump rewrites
+          # its committer, which has to resolve to someone.
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            rebase FETCH_HEAD
           if [ "${BUMP:-false}" = "true" ]; then
             git push origin "HEAD:main"
           fi
-          git tag -a "$tag" -m "$tag" \
+          # Annotated tags carry the identity on the tagger as well.
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            tag -a "$tag" -m "$tag" \
             -m "Tagged by CI; the head commit was: $trigger_subject"
           git push origin "refs/tags/$tag"
           echo "Created and pushed $tag at $(git rev-parse HEAD)"
