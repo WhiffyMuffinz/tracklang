@@ -41,8 +41,23 @@ fn real_main() -> Result<()> {
 
     let use_gpu = !cli.no_gpu;
     let model_str = cli.model.to_string_lossy().to_string();
-    let ctx = detect::load_model(&model_str, use_gpu, cli.gpu_device, cli.flash_attn)?;
-    let multilingual = ctx.is_multilingual();
+
+    // Resolve --gpu-devices (and the legacy --gpu-device alias) into a device
+    // list, warn if GPUs were explicitly requested but this build has no Vulkan
+    // backend, and validate the ids before loading anything expensive.
+    let devices = cli::resolve_gpu_devices(&cli.gpu_devices, cli.gpu_device);
+    let gpu_explicit = !cli.gpu_devices.is_empty() || cli.gpu_device.is_some();
+    if gpu_explicit && use_gpu && !cfg!(feature = "vulkan") {
+        eprintln!(
+            "warning: built without the `vulkan` feature; --gpu-devices {devices:?} is ignored, running on CPU"
+        );
+    }
+    if use_gpu {
+        detect::validate_gpu_devices(&devices)?;
+    }
+
+    let ctxs = detect::load_models(&model_str, use_gpu, &devices, cli.flash_attn)?;
+    let multilingual = ctxs[0].is_multilingual();
     if !multilingual {
         eprintln!(
             "warning: model '{}' is NOT multilingual; language detection will always answer 'en'. Use a multilingual ggml model.",
@@ -56,13 +71,19 @@ fn real_main() -> Result<()> {
     let threads = cli.threads as usize;
 
     if !cli.quiet {
+        let gpus = if use_gpu && cfg!(feature = "vulkan") {
+            format!("{devices:?}")
+        } else {
+            "cpu".to_string()
+        };
         eprintln!(
-            "tracklang: {} track(s) selected, -c {} -j {} jobs-inference {} threads {} chunk={:.1}s sr={} edge={:.1}% silence={:.1}dB",
+            "tracklang: {} track(s) selected, -c {} -j {} jobs-inference {} threads {} gpus {} chunk={:.1}s sr={} edge={:.1}% silence={:.1}dB",
             selected.len(),
             cli.max_chunks,
             jobs,
             jobs_inference,
             threads,
+            gpus,
             cli.chunk_seconds,
             SAMPLE_RATE,
             cli.skip_edge_percent,
@@ -79,7 +100,7 @@ fn real_main() -> Result<()> {
     let tracks = pipeline::run(
         &input,
         selected,
-        ctx,
+        ctxs,
         cli.max_chunks as usize,
         jobs,
         jobs_inference,

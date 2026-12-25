@@ -10,6 +10,11 @@ The model must be a multilingual ggml file, not a `*.en` model. `TRACKLANG_MODEL
 can supply it instead of `-m`. To select tracks, use `--track a:0`, `s:1`, or
 `name:TEXT`. Run with `--help` for all options.
 
+Inference runs on a single GPU by default. `--gpu-devices 0,1` loads a separate
+model copy onto each listed Vulkan device and spreads the concurrent inference
+states across them, so peak video memory per card drops. `--gpu-device N` is a
+legacy alias for one device.
+
 ## Sampling and silence handling
 
 Chunks are planned across the middle of each track: `--skip-edge-percent`
