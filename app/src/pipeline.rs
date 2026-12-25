@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
 use rayon::prelude::*;
@@ -70,23 +71,38 @@ impl AudioDecoder for MediaDecoder {
     }
 }
 
-/// Builds per-worker `WhisperState`s from one shared [`WhisperContext`].
+/// Builds per-worker `WhisperState`s, spreading them round-robin across one
+/// context per GPU. Each state is pinned to the context (and thus the device) it
+/// came from; rayon's work-stealing balances chunks across the workers, so the
+/// live states -- and therefore peak video memory -- divide across the devices.
 pub struct WhisperDetectorFactory {
-    ctx: Arc<WhisperContext>,
+    ctxs: Vec<Arc<WhisperContext>>,
+    next: AtomicUsize,
 }
 
 impl WhisperDetectorFactory {
-    pub fn new(ctx: Arc<WhisperContext>) -> Self {
-        Self { ctx }
+    pub fn new(ctxs: Vec<Arc<WhisperContext>>) -> Self {
+        Self {
+            ctxs,
+            next: AtomicUsize::new(0),
+        }
     }
 }
 
 impl DetectorFactory for WhisperDetectorFactory {
     fn create(&self) -> Result<Box<dyn ChunkDetector>> {
-        detect::new_state(&self.ctx)
+        let idx = round_robin(self.next.fetch_add(1, Ordering::Relaxed), self.ctxs.len());
+        detect::new_state(&self.ctxs[idx])
             .map(|state| Box::new(WhisperDetector(state)) as Box<dyn ChunkDetector>)
             .map_err(Into::into)
     }
+}
+
+/// Pick a context index in round-robin order from a monotonically increasing
+/// counter. Pure so the rotation is unit-testable without a model. `num_contexts`
+/// is always at least 1: the pipeline falls back to a single CPU context.
+fn round_robin(counter: usize, num_contexts: usize) -> usize {
+    counter % num_contexts
 }
 
 struct WhisperDetector(whisper_rs::WhisperState);
@@ -137,7 +153,7 @@ fn describe_volume(v: f64) -> String {
 pub fn run(
     input: &Path,
     tracks: Vec<TrackMeta>,
-    ctx: Arc<WhisperContext>,
+    ctxs: Vec<Arc<WhisperContext>>,
     max_chunks: usize,
     jobs: usize,
     jobs_inference: usize,
@@ -147,7 +163,7 @@ pub fn run(
 ) -> Result<Vec<TrackResult>> {
     run_with(
         &MediaDecoder::new(input),
-        &WhisperDetectorFactory::new(ctx),
+        &WhisperDetectorFactory::new(ctxs),
         tracks,
         max_chunks,
         jobs,
@@ -375,4 +391,54 @@ pub fn run_with(
     }
 
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::round_robin;
+
+    #[test]
+    fn round_robin_cycles_through_two_contexts() {
+        assert_eq!(round_robin(0, 2), 0);
+        assert_eq!(round_robin(1, 2), 1);
+        assert_eq!(round_robin(2, 2), 0);
+        assert_eq!(round_robin(3, 2), 1);
+        assert_eq!(round_robin(4, 2), 0);
+    }
+
+    #[test]
+    fn round_robin_single_context_is_always_zero() {
+        for counter in 0..10 {
+            assert_eq!(round_robin(counter, 1), 0);
+        }
+    }
+
+    #[test]
+    fn round_robin_three_contexts() {
+        assert_eq!(round_robin(0, 3), 0);
+        assert_eq!(round_robin(1, 3), 1);
+        assert_eq!(round_robin(2, 3), 2);
+        assert_eq!(round_robin(3, 3), 0);
+        assert_eq!(round_robin(7, 3), 1);
+    }
+
+    /// Over a full sweep, every context gets an equal share; over a partial sweep
+    /// the busiest context is never more than one ahead of the quietest.
+    #[test]
+    fn round_robin_stays_balanced() {
+        for num_contexts in [1usize, 2, 3, 5] {
+            for total in [0usize, 1, 7, 16] {
+                let mut counts = vec![0usize; num_contexts];
+                for counter in 0..total {
+                    counts[round_robin(counter, num_contexts)] += 1;
+                }
+                let max = counts.iter().copied().max().unwrap();
+                let min = counts.iter().copied().min().unwrap();
+                assert!(
+                    max <= min + 1,
+                    "n={num_contexts} total={total}: counts {counts:?} are unbalanced"
+                );
+            }
+        }
+    }
 }

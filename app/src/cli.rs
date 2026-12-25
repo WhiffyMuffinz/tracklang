@@ -71,9 +71,16 @@ pub struct Cli {
     #[arg(long = "no-gpu")]
     pub no_gpu: bool,
 
-    /// Vulkan device id.
-    #[arg(long = "gpu-device", default_value_t = 0)]
-    pub gpu_device: i32,
+    /// Vulkan device ids to use, comma-separated (e.g. `0,1`). One model copy is
+    /// loaded per device and inference work-steals across all of them, so peak
+    /// video memory per card drops as devices are added. Default: device `0`.
+    #[arg(long = "gpu-devices", value_delimiter = ',')]
+    pub gpu_devices: Vec<i32>,
+
+    /// Legacy single-device form of `--gpu-devices`, kept as a transparent alias.
+    /// `--gpu-device N` is equivalent to `--gpu-devices N`.
+    #[arg(long = "gpu-device")]
+    pub gpu_device: Option<i32>,
 
     /// Enable flash attention (not combined with DTW; off by default).
     #[arg(long = "flash-attn")]
@@ -217,4 +224,19 @@ pub fn select_tracks_by_selectors(
 /// to the decode job count, floored at 1.
 pub fn resolve_jobs_inference(jobs: usize, jobs_inference: Option<u64>) -> usize {
     jobs_inference.map_or(jobs, |n| n as usize).max(1)
+}
+
+/// Resolve the effective Vulkan device ids from `--gpu-devices` and the legacy
+/// `--gpu-device` alias. Precedence: an explicit `--gpu-devices` list wins; else
+/// the legacy single-device flag; else the default of device `0`. Like
+/// [`parse_track_selectors`], this is the only place "nothing was passed" becomes
+/// a default.
+pub fn resolve_gpu_devices(gpu_devices: &[i32], gpu_device: Option<i32>) -> Vec<i32> {
+    if !gpu_devices.is_empty() {
+        return gpu_devices.to_vec();
+    }
+    if let Some(device) = gpu_device {
+        return vec![device];
+    }
+    vec![0]
 }

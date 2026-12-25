@@ -53,7 +53,8 @@ fn defaults() {
     assert!(cli.pretty);
     assert_eq!(cli.min_confidence, 0.0);
     assert!(!cli.no_gpu);
-    assert_eq!(cli.gpu_device, 0);
+    assert!(cli.gpu_devices.is_empty());
+    assert_eq!(cli.gpu_device, None);
     assert!(!cli.flash_attn);
     assert!(!cli.quiet);
     assert!(cli.track.is_empty());
@@ -67,6 +68,75 @@ fn jobs_inference_defaults_to_jobs_at_least_one() {
     assert_eq!(cli::resolve_jobs_inference(8, Some(0)), 1, "floored at 1");
     assert_eq!(cli::resolve_jobs_inference(8, Some(2)), 2);
     assert_eq!(cli::resolve_jobs_inference(2, Some(16)), 16, "user wins");
+}
+
+#[test]
+fn gpu_devices_default_to_device_zero() {
+    // No GPU flag at all: the resolved list is the single default device.
+    let cli = ok(&["tracklang", "i", "-m", "m"]);
+    assert!(cli.gpu_devices.is_empty());
+    assert_eq!(cli.gpu_device, None);
+    assert_eq!(
+        cli::resolve_gpu_devices(&cli.gpu_devices, cli.gpu_device),
+        vec![0]
+    );
+}
+
+#[test]
+fn gpu_devices_list_parses() {
+    let cli = ok(&["tracklang", "i", "-m", "m", "--gpu-devices", "0,1"]);
+    assert_eq!(cli.gpu_devices, vec![0, 1]);
+    assert_eq!(cli.gpu_device, None);
+    assert_eq!(
+        cli::resolve_gpu_devices(&cli.gpu_devices, cli.gpu_device),
+        vec![0, 1]
+    );
+
+    // A single value is a one-element list.
+    let cli = ok(&["tracklang", "i", "-m", "m", "--gpu-devices", "2"]);
+    assert_eq!(cli.gpu_devices, vec![2]);
+
+    // Three devices, and repeated occurrences accumulate.
+    let cli = ok(&[
+        "tracklang",
+        "i",
+        "-m",
+        "m",
+        "--gpu-devices",
+        "0,1",
+        "--gpu-devices",
+        "2",
+    ]);
+    assert_eq!(cli.gpu_devices, vec![0, 1, 2]);
+
+    // Non-integer ids are rejected by the value parser.
+    assert!(parse(&["tracklang", "i", "-m", "m", "--gpu-devices", "abc"]).is_err());
+}
+
+#[test]
+fn gpu_device_legacy_alias() {
+    // The legacy single-device flag maps to a one-element list.
+    let cli = ok(&["tracklang", "i", "-m", "m", "--gpu-device", "1"]);
+    assert!(cli.gpu_devices.is_empty());
+    assert_eq!(cli.gpu_device, Some(1));
+    assert_eq!(
+        cli::resolve_gpu_devices(&cli.gpu_devices, cli.gpu_device),
+        vec![1]
+    );
+}
+
+#[test]
+fn resolve_gpu_devices_precedence() {
+    // An explicit --gpu-devices list wins over the legacy alias.
+    assert_eq!(
+        cli::resolve_gpu_devices(&[0, 2], Some(1)),
+        vec![0, 2],
+        "--gpu-devices wins when both are given"
+    );
+    // The legacy alias alone.
+    assert_eq!(cli::resolve_gpu_devices(&[], Some(3)), vec![3]);
+    // Neither: the default device 0.
+    assert_eq!(cli::resolve_gpu_devices(&[], None), vec![0]);
 }
 
 #[test]
