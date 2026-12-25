@@ -46,7 +46,10 @@ jobs:
         run: cargo build --workspace --locked --release --features vulkan
       - name: Confirm lavapipe is discoverable
         run: |
-          vulkaninfo --summary | grep -qi lavapipe
+          # Mesa's software Vulkan driver reports itself as "llvmpipe"
+          # (deviceName/driverName); "lavapipe" is the project name and only
+          # appears in the ICD filename, so match both.
+          vulkaninfo --summary | grep -qiE "llvmpipe|lavapipe"
       - name: Download pinned multilingual model
         run: |
           set -euo pipefail
@@ -55,11 +58,26 @@ jobs:
             "https://huggingface.co/ggerganov/whisper.cpp/resolve/$MODEL_REV/$MODEL_FILE"
           echo "$MODEL_SHA256  $RUNNER_TEMP/models/$MODEL_FILE" | sha256sum -c -
       - name: Run E2E on lavapipe
-        env:
-          # Force the software ICD so the job never depends on host GPU drivers.
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
         run: |
           set -euo pipefail
+          # Force the software ICD so the job never depends on host GPU
+          # drivers. The manifest name varies by distro (lvp_icd.json on
+          # Ubuntu 24.04, lvp_icd.x86_64.json on Debian and Fedora), so
+          # try the known names in order and prefer the 64-bit one.
+          for manifest in \
+            /usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
+            /usr/share/vulkan/icd.d/lvp_icd.json
+          do
+            if [ -f "$manifest" ]; then
+              export VK_ICD_FILENAMES="$manifest"
+              break
+            fi
+          done
+          if [ -z "${VK_ICD_FILENAMES:-}" ]; then
+            echo "error: no lvp ICD manifest found in /usr/share/vulkan/icd.d/" >&2
+            exit 1
+          fi
+          echo "Using ICD manifest: $VK_ICD_FILENAMES"
           model="$RUNNER_TEMP/models/$MODEL_FILE"
           out="$RUNNER_TEMP/report.json"
           ./target/release/tracklang \
