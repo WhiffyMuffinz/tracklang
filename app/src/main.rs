@@ -44,7 +44,8 @@ fn real_main() -> Result<()> {
 
     // Resolve --gpu-devices (and the legacy --gpu-device alias) into a device
     // list, warn if GPUs were explicitly requested but this build has no Vulkan
-    // backend, and validate the ids before loading anything expensive.
+    // backend, and drop ids ggml cannot enumerate before loading anything
+    // expensive. An empty list means no GPU is usable; inference runs on CPU.
     let devices = cli::resolve_gpu_devices(&cli.gpu_devices, cli.gpu_device);
     let gpu_explicit = !cli.gpu_devices.is_empty() || cli.gpu_device.is_some();
     if gpu_explicit && use_gpu && !cfg!(feature = "vulkan") {
@@ -52,9 +53,11 @@ fn real_main() -> Result<()> {
             "warning: built without the `vulkan` feature; --gpu-devices {devices:?} is ignored, running on CPU"
         );
     }
-    if use_gpu {
-        detect::validate_gpu_devices(&devices)?;
-    }
+    let devices = if use_gpu {
+        detect::filter_gpu_devices(&devices)
+    } else {
+        devices
+    };
 
     let ctxs = detect::load_models(&model_str, use_gpu, &devices, cli.flash_attn)?;
     let multilingual = ctxs[0].is_multilingual();
@@ -71,7 +74,7 @@ fn real_main() -> Result<()> {
     let threads = cli.threads as usize;
 
     if !cli.quiet {
-        let gpus = if use_gpu && cfg!(feature = "vulkan") {
+        let gpus = if use_gpu && cfg!(feature = "vulkan") && !devices.is_empty() {
             format!("{devices:?}")
         } else {
             "cpu".to_string()

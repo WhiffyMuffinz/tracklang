@@ -13,7 +13,9 @@ can supply it instead of `-m`. To select tracks, use `--track a:0`, `s:1`, or
 Inference runs on a single GPU by default. `--gpu-devices 0,1` loads a separate
 model copy onto each listed Vulkan device and spreads the concurrent inference
 states across them, so peak video memory per card drops. `--gpu-device N` is a
-legacy alias for one device.
+legacy alias for one device. Device ids ggml cannot enumerate, such as on a
+machine whose only Vulkan driver is software (lavapipe, llvmpipe), are dropped
+with a warning; if no requested device is usable, inference runs on CPU.
 
 ## Sampling and silence handling
 
