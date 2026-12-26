@@ -73,7 +73,8 @@ pub struct Cli {
 
     /// Vulkan device ids to use, comma-separated (e.g. `0,1`). One model copy is
     /// loaded per device and inference work-steals across all of them, so peak
-    /// video memory per card drops as devices are added. Default: device `0`.
+    /// video memory per card drops as devices are added. Ids ggml cannot
+    /// enumerate are dropped with a warning. Default: device `0`.
     #[arg(long = "gpu-devices", value_delimiter = ',')]
     pub gpu_devices: Vec<i32>,
 
